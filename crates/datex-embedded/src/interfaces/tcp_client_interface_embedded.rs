@@ -19,7 +19,6 @@ use alloc::{boxed::Box, string::ToString};
 use core::ops::Deref;
 use datex_core::{
     channel::mpsc::UnboundedReceiver,
-    global::dxb_block::DXBBlock,
     network::{
         com_hub::errors::ComInterfaceCreateError,
         com_interfaces::{
@@ -38,6 +37,7 @@ use datex_core::{
         },
     },
 };
+use alloc::vec::Vec;
 use datex_core::network::com_interfaces::com_interface::properties::ReconnectionConfig;
 use futures::channel::oneshot::Sender;
 use log::{error, info};
@@ -101,7 +101,7 @@ impl TCPClientInterfaceSetupDataEmbedded {
             SocketConfiguration::new_combined(
                 SocketProperties::new(InterfaceDirection::InOut, 1),
                 |mut out_receiver: UnboundedReceiver<(
-                    DXBBlock,
+                    Vec<u8>,
                     Sender<Result<SendSuccess, SendFailure>>,
                 )>| {
                     async gen move {
@@ -171,7 +171,7 @@ impl TCPClientInterfaceSetupDataEmbedded {
                                     // write to socket
                                     if let Some((outgoing, sender)) = outgoing {
                                         if let Err(_e) = write
-                                            .write_all(&outgoing.to_bytes())
+                                            .write_all(&outgoing)
                                             .await
                                         {
                                             error!(
