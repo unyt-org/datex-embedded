@@ -105,7 +105,7 @@ impl TCPClientInterfaceSetupDataEmbedded {
                     Sender<Result<SendSuccess, SendFailure>>,
                 )>| {
                     async gen move {
-                        let buffers = TcpBuffers::<1, 1024, 1024>::new();
+                        let buffers = TcpBuffers::<1, 4096, 4096>::new();
                         let tcp = EmbassyTcp::new(global_state.stack, &buffers);
 
                         info!(
@@ -134,7 +134,7 @@ impl TCPClientInterfaceSetupDataEmbedded {
 
                         let (mut read, mut write) = socket.split();
 
-                        let mut buf = [0_u8; 256];
+                        let mut buf = [0_u8; 1024];
 
                         loop {
                             match select(
