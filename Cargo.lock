@@ -559,24 +559,30 @@ dependencies = [
 
 [[package]]
 name = "datex-core"
-version = "0.0.14"
+version = "0.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "49e52a26c1e26e5603f06a64ba84bed882aef6df2cec42a0b7498b8fbc8d32f0"
+checksum = "4198d2f0a938b535c1c833e1391b471cb028667fb692985165a98bf68de87444"
 dependencies = [
  "async-select",
+ "async-unsync",
  "bigdecimal",
  "binrw",
  "cfg-if",
  "chrono",
- "datex-crypto-facade",
- "datex-crypto-native",
- "datex-macros-internal 0.0.3",
+ "datex-facades",
+ "datex-impls-esp32",
+ "datex-impls-native",
+ "datex-macros-internal",
  "dotenvy",
+ "embassy-executor 0.9.1",
+ "embassy-futures",
+ "embassy-time",
  "erased-serde",
  "fnv64-rs",
  "futures",
  "futures-core",
  "futures-util",
+ "hashbrown 0.16.1",
  "hex",
  "indexmap 2.14.2",
  "internment",
@@ -601,6 +607,7 @@ dependencies = [
  "serde_json",
  "serde_repr",
  "serde_with",
+ "spin",
  "stacker",
  "strum",
  "strum_macros",
@@ -611,88 +618,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "datex-core"
-version = "0.0.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4198d2f0a938b535c1c833e1391b471cb028667fb692985165a98bf68de87444"
-dependencies = [
- "async-select",
- "async-unsync",
- "bigdecimal",
- "binrw",
- "cfg-if",
- "chrono",
- "datex-facades",
- "datex-impls-esp32",
- "datex-impls-native",
- "datex-macros-internal 0.0.4",
- "dotenvy",
- "embassy-executor 0.9.1",
- "embassy-futures",
- "embassy-time",
- "erased-serde",
- "fnv64-rs",
- "futures",
- "futures-core",
- "futures-util",
- "hashbrown 0.16.1",
- "hex",
- "indexmap 2.14.0",
- "internment",
- "inventory",
- "itertools",
- "linkme",
- "log",
- "modular-bitfield",
- "num",
- "num-bigint",
- "num-integer",
- "num-traits",
- "num_enum",
- "ordered-float",
- "ringmap",
- "seq-macro",
- "serde",
- "serde-big-array",
- "serde-val",
- "serde_json",
- "serde_repr",
- "serde_with",
- "spin",
- "strum",
- "strum_macros",
- "thiserror",
- "tokio",
- "twox-hash",
- "url",
-]
-
-[[package]]
-name = "datex-crypto-facade"
-version = "0.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "337cd47bb87f8282ac74f393eb249a064ea11ad9d31d2687714dd871db76b437"
-dependencies = [
- "bs58",
-]
-
-[[package]]
-name = "datex-crypto-native"
-version = "0.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf929d72be68e057a30df43fbd1a229370388340c5947be083da7237d7a14314"
-dependencies = [
- "datex-crypto-facade",
- "openssl",
- "rand 0.10.2",
- "uuid",
-]
-
-[[package]]
 name = "datex-embedded"
 version = "0.0.2"
 dependencies = [
- "datex-core 0.0.15",
+ "datex-core",
  "datex-embedded-macros",
  "datex-impls-esp32",
  "edge-http",
@@ -730,7 +659,7 @@ name = "datex-embedded-macros"
 version = "0.0.2"
 dependencies = [
  "cfg-if",
- "datex-core 0.0.15",
+ "datex-core",
  "datex-macro-utils",
  "proc-macro2",
  "quote",
@@ -785,28 +714,14 @@ dependencies = [
 
 [[package]]
 name = "datex-macro-utils"
-version = "0.0.3"
+version = "0.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "95dd49faf275df4befe32c54eca310f8f77dbd5063ce1d5c2c6dc6a31d83b366"
+checksum = "65f6eac334c1b1252f2ca4577ead9b1b7ed2b1227efa496cc7a261a8ffcc23c4"
 dependencies = [
- "datex-core 0.0.14",
+ "datex-core",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "datex-macros-internal"
-version = "0.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ea5c2946c65e0b2af09cf83c87bed1e61fb994999afe61d38c3168c5eaa1c3e"
-dependencies = [
- "deluxe",
- "pathdiff",
- "proc-macro-crate 3.5.0",
- "proc-macro2",
- "quote",
- "syn 3.0.9",
 ]
 
 [[package]]
