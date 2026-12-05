@@ -213,7 +213,7 @@ macro_rules! run_websocket {
                         Err(e) => {
                             error!("WebSocket write error: {e:?}");
                             let _ =
-                                sender.send(Err(SendFailure(Box::new(block))));
+                                sender.send(Err(SendFailure::new(block)));
                             return yield Err(());
                         }
                     }

@@ -178,9 +178,7 @@ impl TCPClientInterfaceSetupDataEmbedded {
                                                 "Failed to write to TCP socket"
                                             );
                                             sender
-                                                .send(Err(SendFailure(
-                                                    Box::new(outgoing),
-                                                )))
+                                                .send(Err(SendFailure::new(outgoing)))
                                                 .unwrap();
                                         } else {
                                             sender.send(Ok(SendSuccess::Sent)).unwrap();
