@@ -5,11 +5,11 @@ if [ -f "$HOME/export-esp.sh" ]; then
   source "$HOME/export-esp.sh"
 fi
 
-cargo +esp clippy \
+cargo clippy \
   -p datex-embedded \
-  --fix \
+  --target riscv32imc-unknown-none-elf \
   --features target_esp32s3 \
-  --target xtensa-esp32s3-none-elf \
+  --fix \
   --allow-dirty
 
 cargo fmt --all

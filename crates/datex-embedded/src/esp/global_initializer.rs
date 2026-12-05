@@ -33,8 +33,8 @@ pub struct EspSetupInitializer {
 impl SetupInitializer for EspSetupInitializer {
     fn register_com_interface_factories(
         &self,
-        stack: &Option<Stack<'static>>,
-        com_hub: Rc<ComHub>,
+        _stack: &Option<Stack<'static>>,
+        _com_hub: Rc<ComHub>,
     ) {
         #[cfg(feature = "websocket-client")]
         {
