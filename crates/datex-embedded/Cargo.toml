@@ -43,6 +43,8 @@ sntpc = { version = "0.10.1", default-features = false }
 
 # websocket dependencies
 url = { version = "2.5.7", default-features = false, optional = true }
+embedded-tls = { version = "0.18.0", default-features = false, features = ["log"], optional = true }
+rand_core = { version = "0.6", default-features = false, optional = true }
 
 # esp dependencies
 esp-hal = { version = "1.1.0", optional = true, features = [
@@ -87,7 +89,9 @@ default = []
 value_display = ["datex-core/value_display"]
 disassembler = ["datex-core/disassembler"]
 
-websocket-client = ["dep:url", "wifi"]
+websocket-client = ["wifi"]
+# adds wss:// support to websocket-client
+websocket-client-tls = ["websocket-client", "dep:embedded-tls", "dep:rand_core"]
 tcp-client = ["dep:url", "wifi"]
 wifi = ["esp-radio/wifi"]
 
