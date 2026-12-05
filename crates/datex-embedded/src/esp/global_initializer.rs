@@ -33,7 +33,9 @@ pub struct EspSetupInitializer {
 impl SetupInitializer for EspSetupInitializer {
     fn register_com_interface_factories(
         &self,
+        #[allow(unused_variables)]
         stack: &Option<Stack<'static>>,
+        #[allow(unused_variables)]
         com_hub: Rc<ComHub>,
     ) {
         #[cfg(feature = "websocket-client")]
