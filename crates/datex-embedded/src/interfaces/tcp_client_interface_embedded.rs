@@ -19,14 +19,13 @@ use alloc::{boxed::Box, string::ToString};
 use core::ops::Deref;
 use datex_core::{
     channel::mpsc::UnboundedReceiver,
-    global::dxb_block::DXBBlock,
     network::{
         com_hub::errors::ComInterfaceCreateError,
         com_interfaces::{
             com_interface::{
                 factory::{
                     ComInterfaceAsyncFactory, ComInterfaceAsyncFactoryResult,
-                    ComInterfaceConfiguration, SendFailure,
+                    ComInterfaceConfiguration, SendFailure, SendSuccess,
                     SocketConfiguration, SocketProperties,
                 },
                 properties::{ComInterfaceProperties, InterfaceDirection},
@@ -38,6 +37,8 @@ use datex_core::{
         },
     },
 };
+use alloc::vec::Vec;
+use datex_core::network::com_interfaces::com_interface::properties::ReconnectionConfig;
 use futures::channel::oneshot::Sender;
 use log::{error, info};
 
@@ -56,7 +57,8 @@ impl TcpClientInterfaceEmbeddedGlobalState {
     }
 }
 
-#[derive(Datex)]
+#[derive(Datex, Clone)]
+#[datex(structural)]
 pub struct TCPClientInterfaceSetupDataEmbedded(pub TCPClientInterfaceSetupData);
 impl Deref for TCPClientInterfaceSetupDataEmbedded {
     type Target = TCPClientInterfaceSetupData;
@@ -99,11 +101,11 @@ impl TCPClientInterfaceSetupDataEmbedded {
             SocketConfiguration::new_combined(
                 SocketProperties::new(InterfaceDirection::InOut, 1),
                 |mut out_receiver: UnboundedReceiver<(
-                    DXBBlock,
-                    Sender<Result<(), SendFailure>>,
+                    Vec<u8>,
+                    Sender<Result<SendSuccess, SendFailure>>,
                 )>| {
                     async gen move {
-                        let buffers = TcpBuffers::<1, 1024, 1024>::new();
+                        let buffers = TcpBuffers::<1, 4096, 4096>::new();
                         let tcp = EmbassyTcp::new(global_state.stack, &buffers);
 
                         info!(
@@ -132,7 +134,7 @@ impl TCPClientInterfaceSetupDataEmbedded {
 
                         let (mut read, mut write) = socket.split();
 
-                        let mut buf = [0_u8; 256];
+                        let mut buf = [0_u8; 1024];
 
                         loop {
                             match select(
@@ -169,19 +171,17 @@ impl TCPClientInterfaceSetupDataEmbedded {
                                     // write to socket
                                     if let Some((outgoing, sender)) = outgoing {
                                         if let Err(_e) = write
-                                            .write(&outgoing.to_bytes())
+                                            .write_all(&outgoing)
                                             .await
                                         {
                                             error!(
                                                 "Failed to write to TCP socket"
                                             );
                                             sender
-                                                .send(Err(SendFailure(
-                                                    Box::new(outgoing),
-                                                )))
+                                                .send(Err(SendFailure::new(outgoing)))
                                                 .unwrap();
                                         } else {
-                                            sender.send(Ok(())).unwrap();
+                                            sender.send(Ok(SendSuccess::Sent)).unwrap();
                                         }
                                     }
                                 }
@@ -206,12 +206,9 @@ impl ComInterfaceAsyncFactory for TCPClientInterfaceSetupDataEmbedded {
     }
 
     fn get_default_properties() -> ComInterfaceProperties {
-        ComInterfaceProperties {
-            interface_type: "tcp-client".to_string(),
-            channel: "tcp".to_string(),
-            round_trip_time: 20,
-            max_bandwidth: 1000,
-            ..ComInterfaceProperties::default()
-        }
+        TCPClientInterfaceSetupData::get_default_properties()
+    }
+    fn get_reconnection_config() -> ReconnectionConfig {
+        TCPClientInterfaceSetupData::get_reconnection_config()
     }
 }

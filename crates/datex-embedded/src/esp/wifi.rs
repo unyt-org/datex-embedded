@@ -69,7 +69,13 @@ pub async fn init_wifi_stack(
 
     let (controller, interfaces) = esp_radio::wifi::new(
         wifi_peripheral,
-        ControllerConfig::default().with_initial_config(station_config),
+        ControllerConfig::default()
+            .with_initial_config(station_config)
+            // Smaller Wifi buffer pools to free some RAM
+            .with_static_rx_buf_num(6)
+            .with_dynamic_rx_buf_num(16)
+            .with_dynamic_tx_buf_num(16)
+            .with_rx_ba_win(4),
     )
     .unwrap();
     info!("Wifi configured and started!");
@@ -85,7 +91,7 @@ pub async fn init_wifi_stack(
     let (stack, runner) = embassy_net::new(
         wifi_interface,
         config,
-        mk_static!(StackResources<3>, StackResources::<3>::new()),
+        mk_static!(StackResources<4>, StackResources::<4>::new()),
         seed,
     );
 
