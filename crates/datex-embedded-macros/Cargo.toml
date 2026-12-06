@@ -14,7 +14,7 @@ syn = { version = "2", features = ["full"] }
 quote = "1"
 proc-macro2 = "1"
 
-datex-core = { version = "0.0.15", default-features = false, features = [
+datex-core = { version = "0.0.16", default-features = false, features = [
 	"target_native",
 ] }
 datex-macro-utils = { version = "0.0.4", default-features = false }
