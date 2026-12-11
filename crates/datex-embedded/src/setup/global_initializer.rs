@@ -3,6 +3,7 @@ use core::fmt::Debug;
 use datex_core::{network::com_hub::ComHub, runtime::Runtime};
 use embassy_executor::Spawner;
 use embassy_net::Stack;
+use log::warn;
 use sntpc::NtpTimestampGenerator;
 
 use crate::setup::{network::init_network, network_time::get_network_time};
@@ -133,7 +134,12 @@ impl GlobalInitializer {
                     let time = if current_time_us == 0 {
                         let timestamp_generator =
                             setup_initializer.get_timestamp_generator();
-                        get_network_time(cell_stack, timestamp_generator).await.unwrap()
+                        get_network_time(cell_stack, timestamp_generator)
+                            .await
+                            .unwrap_or_else(|| {
+                                warn!("could not get network time, continuing without it");
+                                0
+                            })
                     } else {
                         current_time_us
                     };
@@ -176,6 +182,11 @@ impl GlobalInitializer {
         init_network(&stack).await;
 
         // get current time via NTP
-        get_network_time(stack, timestamp_generator).await.unwrap()
+        get_network_time(stack, timestamp_generator)
+            .await
+            .unwrap_or_else(|| {
+                warn!("could not get network time, continuing without it");
+                0
+            })
     }
 }
