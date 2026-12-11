@@ -20,15 +20,19 @@ pub use esp_backtrace;
     feature = "target_esp32",
     feature = "target_esp32s3",
     feature = "target_esp32c2",
+    feature = "target_esp32c3",
 )))]
 compile_error!(
-    "Select exactly one target feature: target_esp32, target_esp32s3, or target_esp32c2"
+    "Select exactly one target feature: target_esp32, target_esp32s3, target_esp32c2, or target_esp32c3"
 );
 
 #[cfg(any(
     all(feature = "target_esp32", feature = "target_esp32s3"),
     all(feature = "target_esp32", feature = "target_esp32c2"),
+    all(feature = "target_esp32", feature = "target_esp32c3"),
     all(feature = "target_esp32s3", feature = "target_esp32c2"),
+    all(feature = "target_esp32s3", feature = "target_esp32c3"),
+    all(feature = "target_esp32c2", feature = "target_esp32c3"),
 ))]
 compile_error!("Only one target feature may be enabled at a time");
 

@@ -39,7 +39,7 @@ use datex_core::{
 };
 use alloc::vec::Vec;
 use datex_core::network::com_interfaces::com_interface::properties::ReconnectionConfig;
-use futures::channel::oneshot::Sender;
+use datex_core::channel::oneshot::Sender;
 use log::{error, info};
 
 static mut GLOBAL_STATE: Option<TcpClientInterfaceEmbeddedGlobalState> = None;

@@ -13,6 +13,7 @@ const MAX_HEAP_KIB: usize = cfg_select! {
     feature  = "target_esp32" => 80,
     feature  = "target_esp32s3" => 180,
     feature  = "target_esp32c2" => 100,
+    feature  = "target_esp32c3" => 100,
     _ => 0
 };
 
@@ -22,6 +23,7 @@ const MAX_RECLAMATION_HEAP_KIB: usize = cfg_select! {
     feature  = "target_esp32" => 72,
     feature  = "target_esp32s3" => 72,
     feature  = "target_esp32c2" => 72,
+    feature  = "target_esp32c3" => 72,
     _ => 0
 };
 
