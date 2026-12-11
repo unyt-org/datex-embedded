@@ -88,6 +88,7 @@ default = []
 
 value_display = ["datex-core/value_display"]
 disassembler = ["datex-core/disassembler"]
+compiler = ["datex-core/compiler"]
 
 websocket-client = []
 # adds wss:// support to websocket-client

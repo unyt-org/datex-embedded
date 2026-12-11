@@ -28,9 +28,9 @@ pub struct WifiCredentials {
 
 #[derive(Debug, Clone)]
 pub struct CellularConfig {
-    pub power_pin: u8,
-    pub reset_pin: u8,
-    pub status_pin: u8,
+    pub uart_pin: u8,
+    pub rx_pin: u8,
+    pub tx_pin: u8,
     pub apn: String,
 }
 

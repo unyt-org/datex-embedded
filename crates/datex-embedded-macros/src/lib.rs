@@ -56,12 +56,13 @@ pub fn main(attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     });
 
-    let cellular_config_quoted = cellular_config.map(|(power_pin, reset_pin, status_pin, apn)| {
+    let cellular_config_quoted = cellular_config.map(|cellular_config_data| {
+        let CellularConfigData { uart_pin, tx_pin, rx_pin, apn } = cellular_config_data;
         quote! {
             datex_embedded::setup::global_initializer::CellularConfig {
-                power_pin: #power_pin,
-                reset_pin: #reset_pin,
-                status_pin: #status_pin,
+                uart_pin: #uart_pin,
+                tx_pin: #tx_pin,
+                rx_pin: #rx_pin,
                 apn: #apn.to_string(),
             }
         }
@@ -172,23 +173,35 @@ fn get_wifi_credentials_from_config(
     })
 }
 
+struct CellularConfigData {
+    uart_pin: u8,
+    tx_pin: u8,
+    rx_pin: u8,
+    apn: String,
+}
+
 fn get_cellular_config_from_config(
     config: &RuntimeConfig,
-) -> Option<(u8, u8, u8, String)> {
+) -> Option<CellularConfigData> {
     config.env.as_ref().and_then(|env| {
-        let power_pin = env.get("CELLULAR_SIM7080_POWER_PIN");
-        let reset_pin = env.get("CELLULAR_SIM7080_RESET_PIN");
-        let status_pin = env.get("CELLULAR_SIM7080_STATUS_PIN");
+        let uart_pin = env.get("CELLULAR_SIM7080_UART_PIN");
+        let tx_pin = env.get("CELLULAR_SIM7080_TX_PIN");
+        let rx_pin = env.get("CELLULAR_SIM7080_RX_PIN");
         let apn = env.get("CELLULAR_APN").cloned();
-        let power_pin = power_pin.map(|s| s.parse::<u8>().expect("CELLULAR_SIM7080_POWER_PIN must be a valid u8"));
-        let reset_pin = reset_pin.map(|s| s.parse::<u8>().expect("CELLULAR_SIM7080_RESET_PIN must be a valid u8"));
-        let status_pin = status_pin.map(|s| s.parse::<u8>().expect("CELLULAR_SIM7080_STATUS_PIN must be a valid u8"));
+        let uart_pin = uart_pin.map(|s| s.parse::<u8>().expect("CELLULAR_SIM7080_UART_PIN must be a valid u8"));
+        let tx_pin = tx_pin.map(|s| s.parse::<u8>().expect("CELLULAR_SIM7080_TX_PIN must be a valid u8"));
+        let rx_pin = rx_pin.map(|s| s.parse::<u8>().expect("CELLULAR_SIM7080_RX_PIN must be a valid u8"));
         // if one of the env variables is missing, we consider the cellular config as not provided
-        if let (Some(power_pin), Some(reset_pin), Some(status_pin), Some(apn)) = (power_pin, reset_pin, status_pin, &apn) {
-            return Some((power_pin, reset_pin, status_pin, apn.clone()));
+        if let (Some(uart_pin), Some(tx_pin), Some(rx_pin), Some(apn)) = (uart_pin, tx_pin, rx_pin, &apn) {
+            return Some(CellularConfigData {
+                uart_pin,
+                tx_pin,
+                rx_pin,
+                apn: apn.clone(),
+            });
         }
-        else if power_pin.is_some() || reset_pin.is_some() || status_pin.is_some() || apn.is_some() {
-            panic!("If one of the cellular config env variables is provided, all must be provided: CELLULAR_SIM7080_POWER_PIN, CELLULAR_SIM7080_RESET_PIN, CELLULAR_SIM7080_STATUS_PIN, CELLULAR_APN");
+        else if uart_pin.is_some() || tx_pin.is_some() || rx_pin.is_some() || apn.is_some() {
+            panic!("If one of the cellular config env variables is provided, all of them must be provided: CELLULAR_SIM7080_UART_PIN, CELLULAR_SIM7080_TX_PIN, CELLULAR_SIM7080_RX_PIN, CELLULAR_APN");
         }
         None
     })
