@@ -25,6 +25,14 @@ pub struct WifiCredentials {
     pub auth_method: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct CellularConfig {
+    pub power_pin: u8,
+    pub reset_pin: u8,
+    pub status_pin: u8,
+    pub apn: String,
+}
+
 pub trait WifiInitializer {
     #[cfg(feature = "wifi")]
     /// Initializes a new wifi connection with the provided credentials
@@ -35,13 +43,26 @@ pub trait WifiInitializer {
     ) -> Stack<'static>;
 }
 
+pub trait CellularInitializer {
+    #[cfg(feature = "cellular")]
+    /// Initializes a new cellular connection with the provided pins
+    async fn init_cellular_stack(
+        self,
+        spawner: &Spawner,
+        pins: CellularConfig,
+    ) -> Stack<'static>;
+}
+
+
 /// The SetupInitializer trait defines the interface for initializing the com interface
 /// factories and the setting the current global time.
 pub trait SetupInitializer {
-    /// Register all available com interface factories
+    /// Register all available com interface factories,
+    /// passing the wifi and cellular stacks if available
     fn register_com_interface_factories(
         &self,
-        stack: &Option<Stack<'static>>,
+        wifi_stack: Option<Stack<'static>>,
+        cell_stack: Option<Stack<'static>>,
         com_hub: Rc<ComHub>,
     );
 
@@ -66,7 +87,9 @@ impl GlobalInitializer {
     pub async fn init_datex_runtime(
         runtime: Runtime,
         wifi_credentials: Option<WifiCredentials>,
+        cellular_config: Option<CellularConfig>,
         wifi_initializer: impl WifiInitializer,
+        cellular_initializer: impl CellularInitializer,
         setup_initializer: impl SetupInitializer,
         spawner: Spawner,
     ) -> CommonContext {
@@ -98,12 +121,42 @@ impl GlobalInitializer {
             None => (0, None),
         };
 
+        let (current_time_us, maybe_cellular_stack) = match cellular_config {
+            Some(sim7080_config) => {
+                #[cfg(feature = "cellular")]
+                {
+                    let cell_stack = cellular_initializer
+                        .init_cellular_stack(&spawner, sim7080_config)
+                        .await;
+
+                    // get current time via NTP if not already set by wifi
+                    let time = if current_time_us == 0 {
+                        let timestamp_generator =
+                            setup_initializer.get_timestamp_generator();
+                        get_network_time(cell_stack, timestamp_generator).await.unwrap()
+                    } else {
+                        current_time_us
+                    };
+
+                    (time, Some(cell_stack))
+                }
+                #[cfg(not(feature = "cellular"))]
+                {
+                    panic!(
+                        "Cannot initialize DATEX runtime with Cellular, 'cellular' feature is disabled"
+                    )
+                }
+            }
+            None => (0, None),
+        };
+
         // set current time
         setup_initializer.set_current_time(current_time_us).await;
 
         // register com interface factories
         setup_initializer.register_com_interface_factories(
-            &maybe_wifi_stack,
+            maybe_wifi_stack.clone(),
+            maybe_cellular_stack,
             runtime.com_hub(),
         );
 

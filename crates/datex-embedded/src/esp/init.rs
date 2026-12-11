@@ -1,7 +1,7 @@
 use crate::{
     esp::{
         context::{Esp32Context},
-        global_initializer::{EspSetupInitializer, EspWifiInitializer},
+        global_initializer::{EspSetupInitializer, EspWifiInitializer, EspCellularInitializer},
     },
     setup::global_initializer::{GlobalInitializer, WifiCredentials},
 };
@@ -12,6 +12,7 @@ use esp_hal::{
     peripherals::Peripherals,
     rtc_cntl::Rtc,
 };
+use crate::setup::global_initializer::CellularConfig;
 
 /// Connects to wifi with the provided credentials and
 /// initializes a new DATEX runtime with the provided config
@@ -19,6 +20,7 @@ pub async fn init_runtime(
     spawner: Spawner,
     peripherals: Peripherals,
     wifi_credentials: Option<WifiCredentials>,
+    cellular_config: Option<CellularConfig>,
     runtime: Runtime,
 ) -> Esp32Context {
     runtime.set_stats_provider(get_stats);
@@ -26,11 +28,13 @@ pub async fn init_runtime(
     let common_context = GlobalInitializer::init_datex_runtime(
         runtime,
         wifi_credentials,
+        cellular_config,
         EspWifiInitializer {
             // NOTE: this cloned instance is safe to use, but later access
             // by the user via the peripherals is not allowed
             wifi: unsafe {peripherals.WIFI.clone_unchecked()},
         },
+        EspCellularInitializer,
         EspSetupInitializer {
             // NOTE: this cloned instance is safe to use, but later access
             // by the user via the peripherals is not allowed

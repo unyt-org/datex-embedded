@@ -10,7 +10,30 @@ use embassy_executor::Spawner;
 use embassy_net::Stack;
 use esp_hal::{peripherals, rtc_cntl::Rtc};
 use sntpc::NtpTimestampGenerator;
+use crate::setup::global_initializer::{CellularConfig, CellularInitializer};
 
+pub struct EspSetupInitializer {
+    pub rtc: Rtc<'static>,
+}
+
+pub struct EspCellularInitializer;
+impl CellularInitializer for EspCellularInitializer {
+    #[cfg(feature = "cellular")]
+    fn init_cellular(
+        &self,
+        spawner: &Spawner,
+        config: CellularConfig,
+    ) -> Stack<'static> {
+        crate::esp::cellular::start_cellular(
+            spawner,
+            config.uart,
+            config.tx,
+            config.rx,
+            config.apn,
+            seed(),
+        )
+    }
+}
 pub struct EspWifiInitializer {
     pub wifi: peripherals::WIFI<'static>,
 }
@@ -26,15 +49,13 @@ impl WifiInitializer for EspWifiInitializer {
     }
 }
 
-pub struct EspSetupInitializer {
-    pub rtc: Rtc<'static>,
-}
-
 impl SetupInitializer for EspSetupInitializer {
     fn register_com_interface_factories(
         &self,
         #[allow(unused_variables)]
-        stack: &Option<Stack<'static>>,
+        wifi_stack: Option<Stack<'static>>,
+        #[allow(unused_variables)]
+        cell_stack: Option<Stack<'static>>,
         #[allow(unused_variables)]
         com_hub: Rc<ComHub>,
     ) {
@@ -44,12 +65,12 @@ impl SetupInitializer for EspSetupInitializer {
                 WebSocketClientInterfaceEmbeddedGlobalState,
                 WebSocketClientInterfaceSetupDataEmbedded,
             };
-            if let Some(stack) = stack {
+            if let Some(wifi_stack) = wifi_stack {
                 use esp_hal::rng::Rng;
 
                 WebSocketClientInterfaceEmbeddedGlobalState::set_global_state(
                     WebSocketClientInterfaceEmbeddedGlobalState {
-                        stack: stack.clone(),
+                        stack: wifi_stack.clone(),
                         rng: Rc::new(Rng::new()),
                     },
                 );
@@ -62,17 +83,17 @@ impl SetupInitializer for EspSetupInitializer {
                 TCPClientInterfaceSetupDataEmbedded,
                 TcpClientInterfaceEmbeddedGlobalState,
             };
-            if let Some(stack) = stack {
-                use esp_hal::rng::Rng;
 
-                TcpClientInterfaceEmbeddedGlobalState::set_global_state(
-                    TcpClientInterfaceEmbeddedGlobalState {
-                        stack: *stack,
-                        rng: Rc::new(Rng::new()),
-                    },
-                );
-                com_hub.register_async_interface_factory::<TCPClientInterfaceSetupDataEmbedded>();
-            }
+            use esp_hal::rng::Rng;
+
+            TcpClientInterfaceEmbeddedGlobalState::set_global_state(
+                TcpClientInterfaceEmbeddedGlobalState {
+                    wifi_stack,
+                    cell_stack,
+                    rng: Rc::new(Rng::new()),
+                },
+            );
+            com_hub.register_async_interface_factory::<TCPClientInterfaceSetupDataEmbedded>();
         }
     }
 

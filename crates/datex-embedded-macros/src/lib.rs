@@ -35,8 +35,12 @@ pub fn main(attr: TokenStream, item: TokenStream) -> TokenStream {
 
     let wifi_credentials = config
         .as_ref()
-        .map(|config| get_wifi_credentials_from_config(config))
-        .flatten();
+        .and_then(get_wifi_credentials_from_config);
+
+    let cellular_config = config
+        .as_ref()
+        .and_then(get_cellular_config_from_config);
+
     let wifi_credentials_quoted = wifi_credentials.map(|(ssid, password, auth_method)| {
         match auth_method {
             Some(auth_method) => {
@@ -52,11 +56,29 @@ pub fn main(attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     });
 
+    let cellular_config_quoted = cellular_config.map(|(power_pin, reset_pin, status_pin, apn)| {
+        quote! {
+            datex_embedded::setup::global_initializer::CellularConfig {
+                power_pin: #power_pin,
+                reset_pin: #reset_pin,
+                status_pin: #status_pin,
+                apn: #apn.to_string(),
+            }
+        }
+    });
+
     let context_init_code = get_context_init_code(&original_function.sig);
 
     let wifi_credentials_quoted_option = match wifi_credentials_quoted {
         Some(wifi_credentials_quoted) => {
             quote! {Some(#wifi_credentials_quoted)}
+        }
+        None => quote! {None},
+    };
+
+    let cellular_config_quoted_option = match cellular_config_quoted {
+        Some(cellular_config_quoted) => {
+            quote! {Some(#cellular_config_quoted)}
         }
         None => quote! {None},
     };
@@ -67,6 +89,7 @@ pub fn main(attr: TokenStream, item: TokenStream) -> TokenStream {
             spawner,
             peripherals,
             #wifi_credentials_quoted_option,
+            #cellular_config_quoted_option,
             runtime
         ).await;
     };
@@ -144,6 +167,28 @@ fn get_wifi_credentials_from_config(
             && let Some(password) = password
         {
             return Some((ssid.clone(), password.clone(), auth_method));
+        }
+        None
+    })
+}
+
+fn get_cellular_config_from_config(
+    config: &RuntimeConfig,
+) -> Option<(u8, u8, u8, String)> {
+    config.env.as_ref().and_then(|env| {
+        let power_pin = env.get("CELLULAR_SIM7080_POWER_PIN");
+        let reset_pin = env.get("CELLULAR_SIM7080_RESET_PIN");
+        let status_pin = env.get("CELLULAR_SIM7080_STATUS_PIN");
+        let apn = env.get("CELLULAR_APN").cloned();
+        let power_pin = power_pin.map(|s| s.parse::<u8>().expect("CELLULAR_SIM7080_POWER_PIN must be a valid u8"));
+        let reset_pin = reset_pin.map(|s| s.parse::<u8>().expect("CELLULAR_SIM7080_RESET_PIN must be a valid u8"));
+        let status_pin = status_pin.map(|s| s.parse::<u8>().expect("CELLULAR_SIM7080_STATUS_PIN must be a valid u8"));
+        // if one of the env variables is missing, we consider the cellular config as not provided
+        if let (Some(power_pin), Some(reset_pin), Some(status_pin), Some(apn)) = (power_pin, reset_pin, status_pin, &apn) {
+            return Some((power_pin, reset_pin, status_pin, apn.clone()));
+        }
+        else if power_pin.is_some() || reset_pin.is_some() || status_pin.is_some() || apn.is_some() {
+            panic!("If one of the cellular config env variables is provided, all must be provided: CELLULAR_SIM7080_POWER_PIN, CELLULAR_SIM7080_RESET_PIN, CELLULAR_SIM7080_STATUS_PIN, CELLULAR_APN");
         }
         None
     })

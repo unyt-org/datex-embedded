@@ -44,8 +44,15 @@ use log::{error, info};
 
 static mut GLOBAL_STATE: Option<TcpClientInterfaceEmbeddedGlobalState> = None;
 
+/// TCP buffer sizes for each connection
+const TCP_RX_BUF: usize = 2048;
+const TCP_TX_BUF: usize = 2048;
+
 pub struct TcpClientInterfaceEmbeddedGlobalState {
-    pub stack: Stack<'static>,
+    /// WiFi stack, if WiFi is enabled.
+    pub wifi_stack: Option<Stack<'static>>,
+    /// Cellular stack (PPP), if the modem is enabled.
+    pub cell_stack: Option<Stack<'static>>,
     pub rng: Rc<dyn RngHal>,
 }
 
@@ -54,6 +61,24 @@ impl TcpClientInterfaceEmbeddedGlobalState {
         global_state: TcpClientInterfaceEmbeddedGlobalState,
     ) {
         unsafe { GLOBAL_STATE = Some(global_state) }
+    }
+
+    /// Picks the network for a new connection:
+    /// 1. WiFi, if enabled and it has an IP
+    /// 2. cellular, if enabled and it has an IP
+    /// 3. otherwise the first enabled stack
+    /// Returns None if neither WiFi nor cellular is enabled.
+    fn pick_stack(&self) -> Option<Stack<'static>> {
+        let up = |s: &Option<Stack<'static>>| s.filter(|s| s.is_config_up());
+
+        if let Some(s) = up(&self.wifi_stack) {
+            return Some(s);
+        }
+        if let Some(s) = up(&self.cell_stack) {
+            info!("TCP: using cellular");
+            return Some(s);
+        }
+        self.wifi_stack.or(self.cell_stack)
     }
 }
 
@@ -79,6 +104,13 @@ impl TCPClientInterfaceSetupDataEmbedded {
         let (host, port) = split_address_into_host_and_port(&self.address)
             .map_err(ComInterfaceCreateError::invalid_setup_data)?;
 
+        // select WIFI/ cellular stack
+        let stack = global_state.pick_stack().ok_or_else(|| {
+            ComInterfaceCreateError::invalid_setup_data(
+                "tcp-client: no network enabled (neither WiFi nor cellular)",
+            )
+        })?;
+
         let connection_data = ConnectionData {
             host: host.clone(),
             port,
@@ -87,8 +119,14 @@ impl TCPClientInterfaceSetupDataEmbedded {
                 if let Ok(ip) = IpAddr::from_str(&host) {
                     ip
                 } else {
-                    let dns = EmbassyDns::new(global_state.stack);
-                    dns.get_host_by_name(&host, AddrType::IPv4).await.unwrap()
+                    let dns = EmbassyDns::new(stack);
+                    dns.get_host_by_name(&host, AddrType::IPv4)
+                        .await
+                        .map_err(|_| {
+                            ComInterfaceCreateError::invalid_setup_data(
+                                "tcp-client: DNS lookup failed",
+                            )
+                        })?
                 }
             },
         };
@@ -105,8 +143,9 @@ impl TCPClientInterfaceSetupDataEmbedded {
                     Sender<Result<SendSuccess, SendFailure>>,
                 )>| {
                     async gen move {
-                        let buffers = TcpBuffers::<1, 4096, 4096>::new();
-                        let tcp = EmbassyTcp::new(global_state.stack, &buffers);
+                        let buffers =
+                            TcpBuffers::<1, TCP_TX_BUF, TCP_RX_BUF>::new();
+                        let tcp = EmbassyTcp::new(stack, &buffers);
 
                         info!(
                             "Connecting to TCP server at {}:{} (IP: {})",
@@ -141,7 +180,7 @@ impl TCPClientInterfaceSetupDataEmbedded {
                                 read.read(&mut buf),
                                 out_receiver.next(),
                             )
-                            .await
+                                .await
                             {
                                 Either::First(read_result) => {
                                     match read_result {
