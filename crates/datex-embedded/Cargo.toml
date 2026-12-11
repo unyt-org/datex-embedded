@@ -41,7 +41,6 @@ jiff = { version = "0.2.10", default-features = false, features = ["static"] }
 sntpc = { version = "0.10.1", default-features = false }
 
 # websocket dependencies
-url = { version = "2.5.7", default-features = false, optional = true }
 embedded-tls = { version = "0.18.0", default-features = false, features = ["log"], optional = true }
 rand_core = { version = "0.6", default-features = false, optional = true }
 
@@ -93,7 +92,7 @@ compiler = ["datex-core/compiler"]
 websocket-client = []
 # adds wss:// support to websocket-client
 websocket-client-tls = ["websocket-client", "dep:embedded-tls", "dep:rand_core"]
-tcp-client = ["dep:url"]
+tcp-client = []
 
 wifi = ["dep:esp-radio", "esp-radio/wifi", "esp-rtos?/esp-radio", "embassy-net/medium-ethernet"]
 ble = ["wifi", "esp-radio/ble", "esp-radio/coex"]

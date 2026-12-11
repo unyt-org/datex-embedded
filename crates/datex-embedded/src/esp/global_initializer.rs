@@ -11,6 +11,7 @@ use embassy_net::Stack;
 use esp_hal::{peripherals, rtc_cntl::Rtc};
 use sntpc::NtpTimestampGenerator;
 use crate::setup::global_initializer::{CellularConfig, CellularInitializer};
+use esp_hal::{gpio::AnyPin, rng::Rng};
 
 pub struct EspSetupInitializer {
     pub rtc: Rtc<'static>,
@@ -19,19 +20,29 @@ pub struct EspSetupInitializer {
 pub struct EspCellularInitializer;
 impl CellularInitializer for EspCellularInitializer {
     #[cfg(feature = "cellular")]
-    fn init_cellular(
-        &self,
+    async fn init_cellular_stack(
+        self,
         spawner: &Spawner,
         config: CellularConfig,
     ) -> Stack<'static> {
-        crate::esp::cellular::start_cellular(
-            spawner,
-            config.uart,
-            config.tx,
-            config.rx,
-            config.apn,
-            seed(),
-        )
+        use crate::esp::cellular::start_cellular;
+
+        // SAFETY: numbers come from the build config and must not be used by other drivers!
+        let tx = unsafe { AnyPin::steal(config.tx_pin) };
+        let rx = unsafe { AnyPin::steal(config.rx_pin) };
+        let apn: &'static str = config.apn.leak();
+
+        let rng = Rng::new();
+        let seed = (rng.random() as u64) << 32 | rng.random() as u64;
+
+        // FIXME: handle other uarts
+        match config.uart {
+            // 0 => start_cellular(spawner, unsafe { esp_hal::peripherals::UART0::steal() }, tx, rx, apn, seed),
+            1 => start_cellular(spawner, unsafe { esp_hal::peripherals::UART1::steal() }, tx, rx, apn, seed),
+            // #[cfg(any(feature = "target_esp32", feature = "target_esp32s3"))]
+            // 2 => start_cellular(spawner, unsafe { esp_hal::peripherals::UART2::steal() }, tx, rx, apn, seed),
+            n => panic!("cellular: UART{n} does not exist on this chip"),
+        }
     }
 }
 pub struct EspWifiInitializer {

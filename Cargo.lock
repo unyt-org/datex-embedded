@@ -654,7 +654,6 @@ dependencies = [
  "sntpc",
  "sntpc-net-embassy",
  "static_cell",
- "url",
 ]
 
 [[package]]

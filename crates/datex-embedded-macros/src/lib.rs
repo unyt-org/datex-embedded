@@ -57,10 +57,10 @@ pub fn main(attr: TokenStream, item: TokenStream) -> TokenStream {
     });
 
     let cellular_config_quoted = cellular_config.map(|cellular_config_data| {
-        let CellularConfigData { uart_pin, tx_pin, rx_pin, apn } = cellular_config_data;
+        let CellularConfigData { uart, tx_pin, rx_pin, apn } = cellular_config_data;
         quote! {
             datex_embedded::setup::global_initializer::CellularConfig {
-                uart_pin: #uart_pin,
+                uart: #uart,
                 tx_pin: #tx_pin,
                 rx_pin: #rx_pin,
                 apn: #apn.to_string(),
@@ -174,7 +174,7 @@ fn get_wifi_credentials_from_config(
 }
 
 struct CellularConfigData {
-    uart_pin: u8,
+    uart: u8,
     tx_pin: u8,
     rx_pin: u8,
     apn: String,
@@ -184,24 +184,24 @@ fn get_cellular_config_from_config(
     config: &RuntimeConfig,
 ) -> Option<CellularConfigData> {
     config.env.as_ref().and_then(|env| {
-        let uart_pin = env.get("CELLULAR_SIM7080_UART_PIN");
+        let uart = env.get("CELLULAR_SIM7080_UART");
         let tx_pin = env.get("CELLULAR_SIM7080_TX_PIN");
         let rx_pin = env.get("CELLULAR_SIM7080_RX_PIN");
         let apn = env.get("CELLULAR_APN").cloned();
-        let uart_pin = uart_pin.map(|s| s.parse::<u8>().expect("CELLULAR_SIM7080_UART_PIN must be a valid u8"));
+        let uart_pin = uart.map(|s| s.parse::<u8>().expect("CELLULAR_SIM7080_UART must be a valid u8"));
         let tx_pin = tx_pin.map(|s| s.parse::<u8>().expect("CELLULAR_SIM7080_TX_PIN must be a valid u8"));
         let rx_pin = rx_pin.map(|s| s.parse::<u8>().expect("CELLULAR_SIM7080_RX_PIN must be a valid u8"));
         // if one of the env variables is missing, we consider the cellular config as not provided
         if let (Some(uart_pin), Some(tx_pin), Some(rx_pin), Some(apn)) = (uart_pin, tx_pin, rx_pin, &apn) {
             return Some(CellularConfigData {
-                uart_pin,
+                uart: uart_pin,
                 tx_pin,
                 rx_pin,
                 apn: apn.clone(),
             });
         }
         else if uart_pin.is_some() || tx_pin.is_some() || rx_pin.is_some() || apn.is_some() {
-            panic!("If one of the cellular config env variables is provided, all of them must be provided: CELLULAR_SIM7080_UART_PIN, CELLULAR_SIM7080_TX_PIN, CELLULAR_SIM7080_RX_PIN, CELLULAR_APN");
+            panic!("If one of the cellular config env variables is provided, all of them must be provided: CELLULAR_SIM7080_UART, CELLULAR_SIM7080_TX_PIN, CELLULAR_SIM7080_RX_PIN, CELLULAR_APN");
         }
         None
     })
