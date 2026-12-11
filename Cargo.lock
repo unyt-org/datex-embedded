@@ -1533,7 +1533,7 @@ dependencies = [
  "esp-synopsys-usb-otg",
  "esp32 0.40.2",
  "esp32c2 0.29.2",
- "esp32c3",
+ "esp32c3 0.32.2",
  "esp32c6",
  "esp32h2",
  "esp32s2",
@@ -1611,9 +1611,11 @@ dependencies = [
  "esp-sync",
  "esp-wifi-sys-esp32",
  "esp-wifi-sys-esp32c2",
+ "esp-wifi-sys-esp32c3",
  "esp-wifi-sys-esp32s3",
  "esp32 0.40.2",
  "esp32c2 0.29.2",
+ "esp32c3 0.32.2",
  "esp32s3 0.35.2",
  "log",
 ]
@@ -1666,6 +1668,7 @@ dependencies = [
  "esp-wifi-sys-esp32s3",
  "esp32 0.40.2",
  "esp32c2 0.29.2",
+ "esp32c3 0.32.2",
  "esp32s3 0.35.2",
  "heapless 0.9.4",
  "instability",
@@ -1709,6 +1712,7 @@ dependencies = [
  "esp-metadata-generated 0.5.3",
  "esp32 0.41.0",
  "esp32c2 0.30.0",
+ "esp32c3 0.33.0",
  "esp32s3 0.36.0",
 ]
 
@@ -1887,6 +1891,15 @@ name = "esp32c3"
 version = "0.32.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "21e89ed62cf6c043a6d29c520b02a13b359ec8a75d67b65d4330ed717d15fe97"
+dependencies = [
+ "vcell",
+]
+
+[[package]]
+name = "esp32c3"
+version = "0.33.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ffb892f670ff857033c1624f99ecba1a3f3cafa05c45d734bc129388276715cf"
 dependencies = [
  "vcell",
 ]
