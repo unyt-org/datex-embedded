@@ -17,7 +17,6 @@ log = "0.4.27"
 embassy-net = { version = "0.9.1", default-features = false, features = [
     "dhcpv4",
     "log",
-    "medium-ip",
     "tcp",
     "udp",
     "dns",

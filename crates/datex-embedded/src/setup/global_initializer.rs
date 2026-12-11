@@ -147,7 +147,7 @@ impl GlobalInitializer {
                     )
                 }
             }
-            None => (0, None),
+            None => (current_time_us, None),
         };
 
         // set current time
