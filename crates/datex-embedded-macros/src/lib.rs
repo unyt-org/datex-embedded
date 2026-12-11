@@ -13,7 +13,7 @@ const MAX_HEAP_KIB: usize = cfg_select! {
     feature  = "target_esp32" => 80,
     feature  = "target_esp32s3" => 180,
     feature  = "target_esp32c2" => 100,
-    feature  = "target_esp32c3" => 100,
+    feature  = "target_esp32c3" => 180,
     _ => 0
 };
 
