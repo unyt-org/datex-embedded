@@ -4,20 +4,20 @@ use embassy_net::{
     dns::DnsQueryType,
     udp::{PacketMetadata, UdpSocket},
 };
-use log::{error, warn};
+use log::{info, warn};
 use sntpc::{NtpContext, NtpTimestampGenerator, get_time};
 use sntpc_net_embassy::UdpSocketWrapper;
 use embassy_time::{with_timeout, Duration, Timer};
 
-const TIMEZONE: jiff::tz::TimeZone = jiff::tz::get!("UTC");
 const NTP_SERVER: &str = "pool.ntp.org";
+/// fallback if DNS fails
+const NTP_FALLBACK_IP: core::net::Ipv4Addr = core::net::Ipv4Addr::new(162, 159, 200, 1);
 
 /// Microseconds in a second
 const USEC_IN_SEC: u64 = 1_000_000;
 
 #[derive(Debug)]
 pub(crate) enum NtpError {
-    Dns,
     NoAddress,
     Bind,
     Sntp(sntpc::Error),
@@ -55,8 +55,15 @@ async fn try_get_network_time(
     let mut tx_meta = [PacketMetadata::EMPTY; 4];
     let mut tx_buffer = [0; 256];
 
-    let addr: IpAddr = IpAddr::V4(core::net::Ipv4Addr::new(162, 159, 200, 1));
-    
+    let addr: IpAddr = match stack.dns_query(NTP_SERVER, DnsQueryType::A).await {
+        Ok(addrs) => (*addrs.first().ok_or(NtpError::NoAddress)?).into(),
+        Err(_) => {
+            warn!("NTP: DNS lookup for {NTP_SERVER} failed, using {NTP_FALLBACK_IP}");
+            IpAddr::V4(NTP_FALLBACK_IP)
+        }
+    };
+    info!("NTP: querying {addr}");
+
     let mut socket = UdpSocket::new(
         stack,
         &mut rx_meta,

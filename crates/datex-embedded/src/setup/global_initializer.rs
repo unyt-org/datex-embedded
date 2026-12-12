@@ -6,7 +6,12 @@ use embassy_net::Stack;
 use log::warn;
 use sntpc::NtpTimestampGenerator;
 
-use crate::setup::{network::init_network, network_time::get_network_time};
+use embassy_time::Duration;
+
+use crate::setup::{network::wait_for_ip, network_time::get_network_time};
+
+/// How long startup waits for an IP before continuing without network time.
+const NETWORK_WAIT_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub struct CommonContext {
     pub spawner: Spawner,
@@ -94,22 +99,15 @@ impl GlobalInitializer {
         setup_initializer: impl SetupInitializer,
         spawner: Spawner,
     ) -> CommonContext {
-        let (current_time_us, maybe_wifi_stack) = match wifi_credentials {
+        // 1. start all enabled connections (WIFI/Cellular) (in the background)
+        let maybe_wifi_stack = match wifi_credentials {
             Some(wifi_credentials) => {
                 #[cfg(feature = "wifi")]
                 {
-                    let wifi_stack = wifi_initializer
-                        .init_wifi_stack(&spawner, wifi_credentials)
-                        .await;
-                    let timestamp_generator =
-                        setup_initializer.get_timestamp_generator();
-                    (
-                        Self::init_network_stack(
-                            timestamp_generator,
-                            wifi_stack,
-                        )
-                        .await,
-                        Some(wifi_stack),
+                    Some(
+                        wifi_initializer
+                            .init_wifi_stack(&spawner, wifi_credentials)
+                            .await,
                     )
                 }
                 #[cfg(not(feature = "wifi"))]
@@ -119,32 +117,18 @@ impl GlobalInitializer {
                     )
                 }
             }
-            None => (0, None),
+            None => None,
         };
 
-        let (current_time_us, maybe_cellular_stack) = match cellular_config {
+        let maybe_cellular_stack = match cellular_config {
             Some(sim7080_config) => {
                 #[cfg(feature = "cellular")]
                 {
-                    let cell_stack = cellular_initializer
-                        .init_cellular_stack(&spawner, sim7080_config)
-                        .await;
-
-                    // get current time via NTP if not already set by wifi
-                    let time = if current_time_us == 0 {
-                        let timestamp_generator =
-                            setup_initializer.get_timestamp_generator();
-                        get_network_time(cell_stack, timestamp_generator)
-                            .await
-                            .unwrap_or_else(|| {
-                                warn!("could not get network time, continuing without it");
-                                0
-                            })
-                    } else {
-                        current_time_us
-                    };
-
-                    (time, Some(cell_stack))
+                    Some(
+                        cellular_initializer
+                            .init_cellular_stack(&spawner, sim7080_config)
+                            .await,
+                    )
                 }
                 #[cfg(not(feature = "cellular"))]
                 {
@@ -153,8 +137,15 @@ impl GlobalInitializer {
                     )
                 }
             }
-            None => (current_time_us, None),
+            None => None,
         };
+
+        // 2. wait for IP
+        let current_time_us = Self::get_time_once_online(
+            setup_initializer.get_timestamp_generator(),
+            &[maybe_wifi_stack, maybe_cellular_stack],
+        )
+        .await;
 
         // set current time
         setup_initializer.set_current_time(current_time_us).await;
@@ -172,16 +163,18 @@ impl GlobalInitializer {
         }
     }
 
-    /// Initializes the base components needed fo the runtime
-    /// - network stack (must already be set up, just waiting for initialization)
-    /// - network time
-    async fn init_network_stack(
+    /// Waits  for IP with timeout before getting time
+    async fn get_time_once_online(
         timestamp_generator: impl NtpTimestampGenerator + Copy,
-        stack: Stack<'_>,
+        stacks: &[Option<Stack<'static>>],
     ) -> u64 {
-        init_network(&stack).await;
-
-        // get current time via NTP
+        if stacks.iter().all(Option::is_none) {
+            return 0; // no network enabled
+        }
+        let Some(stack) = wait_for_ip(stacks, NETWORK_WAIT_TIMEOUT).await else {
+            warn!("no network got an IP, continuing without network time");
+            return 0;
+        };
         get_network_time(stack, timestamp_generator)
             .await
             .unwrap_or_else(|| {
