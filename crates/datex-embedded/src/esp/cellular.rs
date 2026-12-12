@@ -24,7 +24,7 @@ const PPP_TX: usize = 2;
 /// Sockets on the cellular stack: 2 TCP connections + 1 for DNS.
 const CELL_SOCKETS: usize = 3;
 /// Modem UART baud rate
-const BAUD: u32 = 57_600;
+const BAUD: u32 = 115_200;
 
 
 /// Brings up the modem in the background and returns the cellular Stack
