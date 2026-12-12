@@ -3,15 +3,15 @@ use core::fmt::Debug;
 use datex_core::{network::com_hub::ComHub, runtime::Runtime};
 use embassy_executor::Spawner;
 use embassy_net::Stack;
-use log::warn;
+use log::{info, warn};
 use sntpc::NtpTimestampGenerator;
 
-use embassy_time::Duration;
+use embassy_time::Timer;
 
 use crate::setup::{network::wait_for_ip, network_time::get_network_time};
 
-/// How long startup waits for an IP before continuing without network time.
-const NETWORK_WAIT_TIMEOUT: Duration = Duration::from_secs(120);
+/// Upper bound for the pause between NTP retry rounds during startup.
+const NTP_RETRY_MAX_SECS: u64 = 30;
 
 pub struct CommonContext {
     pub spawner: Spawner,
@@ -140,8 +140,9 @@ impl GlobalInitializer {
             None => None,
         };
 
-        // 2. wait for IP
-        let current_time_us = Self::get_time_once_online(
+        // 2. if any link is configured, the runtime only starts once a link
+        //    is online with an IP AND the network time was fetched over it.
+        let current_time_us = Self::wait_until_online_with_time(
             setup_initializer.get_timestamp_generator(),
             &[maybe_wifi_stack, maybe_cellular_stack],
         )
@@ -163,23 +164,29 @@ impl GlobalInitializer {
         }
     }
 
-    /// Waits  for IP with timeout before getting time
-    async fn get_time_once_online(
+    /// If no link is configured, returns 0 immediately (offline runtime).
+    /// Otherwise blocks until one of the stacks (WiFi preferred) has an IP and
+    /// the network time could be fetched over it.
+    async fn wait_until_online_with_time(
         timestamp_generator: impl NtpTimestampGenerator + Copy,
         stacks: &[Option<Stack<'static>>],
     ) -> u64 {
-        if stacks.iter().all(Option::is_none) {
-            return 0; // no network enabled
+        let mut round: u64 = 0;
+        loop {
+            let Some(stack) = wait_for_ip(stacks).await else {
+                info!("no network link configured, starting runtime offline");
+                return 0;
+            };
+
+            if let Some(time_us) = get_network_time(stack, timestamp_generator).await {
+                info!("network time synced, network is ready");
+                return time_us;
+            }
+
+            round += 1;
+            let pause = (5 * round).min(NTP_RETRY_MAX_SECS);
+            warn!("could not get network time (round {round}), retrying in {pause}s");
+            Timer::after_secs(pause).await;
         }
-        let Some(stack) = wait_for_ip(stacks, NETWORK_WAIT_TIMEOUT).await else {
-            warn!("no network got an IP, continuing without network time");
-            return 0;
-        };
-        get_network_time(stack, timestamp_generator)
-            .await
-            .unwrap_or_else(|| {
-                warn!("could not get network time, continuing without it");
-                0
-            })
     }
 }
