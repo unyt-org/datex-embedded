@@ -8,7 +8,10 @@ use sntpc::NtpTimestampGenerator;
 
 use embassy_time::Timer;
 
-use crate::setup::{network::wait_for_ip, network_time::get_network_time};
+use crate::setup::{
+    network::wait_for_ip,
+    network_time::{cellular_network_time_now, get_network_time},
+};
 
 /// Upper bound for the pause between NTP retry rounds during startup.
 const NTP_RETRY_MAX_SECS: u64 = 30;
@@ -177,6 +180,12 @@ impl GlobalInitializer {
                 info!("no network link configured, starting runtime offline");
                 return 0;
             };
+
+            let wifi_up = stacks.first().copied().flatten().is_some_and(|wifi| wifi.config_v4().is_some());
+            if !wifi_up && let Some(time_us) = cellular_network_time_now() {
+                info!("using cellular network time from the modem, network is ready");
+                return time_us;
+            }
 
             if let Some(time_us) = get_network_time(stack, timestamp_generator).await {
                 info!("network time synced, network is ready");

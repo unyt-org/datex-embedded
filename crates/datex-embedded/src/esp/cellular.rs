@@ -157,10 +157,12 @@ async fn dial(uart: &mut Uart<'static, Async>, apn: &str) -> Result<(), &'static
     for (cmd, timeout) in [
         ("AT+CFUN=1", 10_000),
         ("AT+CNMP=38", 2_000),   // 38 = LTE only
-        ("AT+CMNB=3", 2_000),    // 1 = Cat-M, 2 = NB-IoT, 3 = both
+        ("AT+CMNB=1", 2_000),    // 1 = Cat-M, 2 = NB-IoT, 3 = both
         ("AT+CBANDCFG=\"CAT-M\",3,8,20", 2_000),
         ("AT+CPSMS=0", 2_000),   // no power saving Mode
         ("AT+CEDRXS=0", 2_000),  // no extended long sleep
+        ("AT+CLTS=1", 2_000),    // update the modem clock from the network time (NITZ)
+        ("AT&W", 2_000),         // persist CLTS
         ("AT+COPS=0", 60_000),   // automatic operator selection
     ] {
         let _ = at(uart, cmd, &[b"OK"], timeout, &mut buf).await;
@@ -189,6 +191,20 @@ async fn dial(uart: &mut Uart<'static, Async>, apn: &str) -> Result<(), &'static
     }
     if !registered {
         return Err("not registered on network");
+    }
+
+    // get network time
+    for _ in 0..5 {
+        if let Ok(n) = at(uart, "AT+CCLK?", &[b"OK"], 2_000, &mut buf).await {
+            let resp = core::str::from_utf8(&buf[..n]).unwrap_or("");
+            if let Some(unix_us) = crate::setup::network_time::parse_cclk_to_unix_us(resp) {
+                info!("cellular: network time from modem: {} (unix s)", unix_us / 1_000_000);
+                crate::setup::network_time::set_cellular_network_time(unix_us);
+                break;
+            }
+            debug!("cellular: modem clock not set by network yet: {}", resp.trim());
+        }
+        Timer::after_secs(1).await;
     }
 
     at(uart, "ATD*99#", &[b"CONNECT"], 30_000, &mut buf)
