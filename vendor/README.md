@@ -21,8 +21,13 @@ this copy once a fixed release is available.
 Source: https://crates.io/crates/embassy-net-ppp/0.2.1
 (https://github.com/embassy-rs/embassy), licensed MIT OR Apache-2.0.
 
-Unmodified except for `Cargo.toml`: its `ppproto` dependency points to the
-vendored, patched copy above. Vendoring it is needed so that projects using
+Changes:
+- `Cargo.toml`: its `ppproto` dependency points to the vendored, patched copy
+  above.
+- `src/lib.rs`: `MTU` lowered from 1500 to 1280. Cellular paths (roaming LTE-M
+  tunnels) often drop packets larger than ~1400 bytes without any error, so
+  large outgoing TCP segments from the device never arrived while small ones
+  did. With 1280, smoltcp sends TCP segments of at most 1240 bytes. Vendoring it is needed so that projects using
 `datex-embedded` get the fix without their own `[patch.crates-io]` section.
 
 Note: `cargo publish` replaces path dependencies with the crates.io versions,
