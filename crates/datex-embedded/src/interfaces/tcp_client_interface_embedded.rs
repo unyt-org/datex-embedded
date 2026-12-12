@@ -9,7 +9,7 @@ use datex_core::macros::Datex;
 use core::cell::Cell;
 use edge_nal_embassy::Dns as EmbassyDns;
 use edge_net::nal::{AddrType, Dns};
-use embassy_futures::select::{Either3, select3};
+use embassy_futures::select::{Either4, select4};
 use embassy_net::{Stack, tcp::TcpSocket};
 use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex};
 use embassy_time::{Duration, Instant, Timer};
@@ -53,8 +53,20 @@ const TCP_TX_BUF: usize = 2048;
 /// How long a new TCP interface waits for WiFi/cellular to get an IP.
 const STACK_WAIT_TIMEOUT: Duration = Duration::from_secs(120);
 
-const TCP_TIMEOUT: Duration = Duration::from_secs(60);
+/// A connection that receives nothing (no data, no ACKs) for this long is
+/// reset. LTE-M with weak reception has round-trip times of 5-10 s and more
+/// (measured: up to 10 s at CSQ 6), so this must stay well above that.
+const TCP_TIMEOUT: Duration = Duration::from_secs(90);
+/// Keep-alive probes on idle connections; also keeps carrier NAT mappings open.
 const TCP_KEEP_ALIVE: Duration = Duration::from_secs(30);
+/// The server greets every new connection immediately (hello block). If
+/// nothing arrives within this time after connecting, the path is broken
+/// although the TCP handshake went through: reconnect instead of waiting.
+/// Generous because of the cellular round-trip times.
+const FIRST_DATA_TIMEOUT: Duration = Duration::from_secs(60);
+/// After this many unhealthy connections in a row over cellular (connect
+/// failed, no server hello, or stalled), request a modem re-dial: a fresh
+/// PPP session / bearer usually restores a stalled cellular path.
 const CELLULAR_FAILURES_BEFORE_RESET: u8 = 3;
 
 static CELLULAR_CONNECT_FAILURES: Mutex<CriticalSectionRawMutex, Cell<u8>> =
@@ -66,7 +78,7 @@ enum Link {
     Cellular,
 }
 
-fn note_connect_result(link: Link, ok: bool) {
+fn note_connection_health(link: Link, ok: bool) {
     if link != Link::Cellular {
         return;
     }
@@ -77,7 +89,7 @@ fn note_connect_result(link: Link, ok: bool) {
         }
         let n = failures.get() + 1;
         if n >= CELLULAR_FAILURES_BEFORE_RESET {
-            error!("TCP: {n} failed connects over cellular, requesting re-dial");
+            error!("TCP: {n} unhealthy connections over cellular in a row, requesting re-dial");
             CELLULAR_RESET.signal(());
             failures.set(0);
         } else {
@@ -183,7 +195,7 @@ impl TCPClientInterfaceSetupDataEmbedded {
                     dns.get_host_by_name(&host, AddrType::IPv4)
                         .await
                         .map_err(|_| {
-                            note_connect_result(link, false);
+                            note_connection_health(link, false);
                             ComInterfaceCreateError::invalid_setup_data(
                                 "tcp-client: DNS lookup failed",
                             )
@@ -225,7 +237,7 @@ impl TCPClientInterfaceSetupDataEmbedded {
                                 "TCP: {} resolved to an IPv6 address, not supported",
                                 connection_data.host
                             );
-                            note_connect_result(link, false);
+                            note_connection_health(link, false);
                             return yield Err(());
                         };
 
@@ -234,31 +246,42 @@ impl TCPClientInterfaceSetupDataEmbedded {
                                 "Failed to connect to TCP server at {}:{}: {e:?}",
                                 connection_data.host, connection_data.port
                             );
-                            note_connect_result(link, false);
+                            note_connection_health(link, false);
                             return yield Err(());
                         }
-                        note_connect_result(link, true);
+                        let first_data_deadline = Instant::now() + FIRST_DATA_TIMEOUT;
+                        let mut got_data = false;
 
                         let (mut read, mut write) = socket.split();
 
                         let mut buf = [0_u8; 1024];
 
                         loop {
-                            match select3(
+                            let waiting_for_first_data = !got_data;
+                            match select4(
                                 read.read(&mut buf),
                                 out_receiver.next(),
                                 // the link lost its IP (WiFi down, PPP down/re-dial):
                                 // -> trigger full reconnect
                                 stack.wait_config_down(),
+                                // no data from the server shortly after connecting
+                                async move {
+                                    if waiting_for_first_data {
+                                        Timer::at(first_data_deadline).await
+                                    } else {
+                                        core::future::pending::<()>().await
+                                    }
+                                },
                             )
                                 .await
                             {
-                                Either3::First(read_result) => {
+                                Either4::First(read_result) => {
                                     match read_result {
                                         Err(e) => {
                                             error!(
                                                 "Failed to read from TCP socket: {e:?}"
                                             );
+                                            note_connection_health(link, false);
                                             return yield Err(());
                                         }
                                         Ok(size) => {
@@ -269,6 +292,10 @@ impl TCPClientInterfaceSetupDataEmbedded {
                                                 );
                                                 return yield Err(());
                                             } else {
+                                                if !got_data {
+                                                    got_data = true;
+                                                    note_connection_health(link, true);
+                                                }
                                                 let data =
                                                     buf[0..size].to_vec();
                                                 yield Ok(data);
@@ -277,7 +304,7 @@ impl TCPClientInterfaceSetupDataEmbedded {
                                     }
                                 }
 
-                                Either3::Second(outgoing) => {
+                                Either4::Second(outgoing) => {
                                     // write to socket
                                     if let Some((outgoing, sender)) = outgoing {
                                         if let Err(_e) = write
@@ -296,11 +323,23 @@ impl TCPClientInterfaceSetupDataEmbedded {
                                     }
                                 }
 
-                                Either3::Third(()) => {
+                                Either4::Third(()) => {
                                     info!(
                                         "TCP: {:?} lost its IP, closing connection to {}:{}",
                                         link, connection_data.host, connection_data.port
                                     );
+                                    return yield Err(());
+                                }
+
+                                Either4::Fourth(()) => {
+                                    error!(
+                                        "TCP: no data from {}:{} within {}s after connecting via {:?} (server hello missing), reconnecting",
+                                        connection_data.host,
+                                        connection_data.port,
+                                        FIRST_DATA_TIMEOUT.as_secs(),
+                                        link
+                                    );
+                                    note_connection_health(link, false);
                                     return yield Err(());
                                 }
                             }

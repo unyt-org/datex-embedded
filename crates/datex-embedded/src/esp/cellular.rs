@@ -12,10 +12,8 @@ use esp_hal::{
     uart::{Config as UartConfig, Uart},
     Async,
 };
-use super::global_initializer::EspCellularInitializer;
-use log::{error, info, warn};
+use log::{debug, error, info, warn};
 use static_cell::StaticCell;
-use crate::setup::global_initializer::{CellularInitializer, CellularConfig};
 use crate::setup::network::CELLULAR_RESET;
 
 /// PPP packet buffers
@@ -25,6 +23,9 @@ const PPP_TX: usize = 2;
 const CELL_SOCKETS: usize = 3;
 /// Modem UART baud rate
 const BAUD: u32 = 115_200;
+/// LTE-M bands used in Germany
+const CATM_BANDS: &str = "3,8,20";
+const WEAK_SIGNAL_CSQ: u8 = 10;
 
 
 /// Brings up the modem in the background and returns the cellular Stack
@@ -76,9 +77,10 @@ async fn ppp_task(
     apn: &'static str,
 ) -> ! {
     let mut port = BufUart::new(uart);
+    let mut radio_configured = false;
 
     loop {
-        if let Err(e) = dial(port.inner(), apn).await {
+        if let Err(e) = dial(port.inner(), apn, &mut radio_configured).await {
             warn!("cellular dial failed: {e}, retry in 10 s");
             Timer::after_secs(10).await;
             continue;
@@ -122,7 +124,11 @@ async fn ppp_task(
 }
 
 /// Runs the AT sequence and leaves the modem in PPP data mode.
-async fn dial(uart: &mut Uart<'static, Async>, apn: &str) -> Result<(), &'static str> {
+async fn dial(
+    uart: &mut Uart<'static, Async>,
+    apn: &str,
+    radio_configured: &mut bool,
+) -> Result<(), &'static str> {
     let mut buf = [0u8; 256];
 
     // If a previous PPP session is still active, escape to command mode.
@@ -133,9 +139,10 @@ async fn dial(uart: &mut Uart<'static, Async>, apn: &str) -> Result<(), &'static
         let _ = at(uart, "ATH", &[b"OK"], 2000, &mut buf).await;
     }
 
-    // Handshake / auto-baud
+    // Handshake. A modem that was just powered on needs up to ~40 s before it
+    // answers
     let mut synced = false;
-    for _ in 0..10 {
+    for _ in 0..30 {
         if at(uart, "AT", &[b"OK"], 1000, &mut buf).await.is_ok() {
             synced = true;
             break;
@@ -143,38 +150,52 @@ async fn dial(uart: &mut Uart<'static, Async>, apn: &str) -> Result<(), &'static
         Timer::after_millis(500).await;
     }
     if !synced {
-        return Err("no AT response (PWRKEY / TX-RX / baud?)");
+        return Err("no AT response (PWRKEY / TX-RX / baud / power?)");
     }
 
     at(uart, "ATE0", &[b"OK"], 1000, &mut buf).await.map_err(|_| "ATE0")?;
-    at(uart, "AT+CPIN?", &[b"READY"], 5000, &mut buf).await.map_err(|_| "SIM not ready")?;
+    let _ = at(uart, "AT+CMEE=2", &[b"OK"], 1000, &mut buf).await;
+    wait_sim_ready(uart, &mut buf).await?;
 
     let mut cmd: heapless::String<96> = heapless::String::new();
     let _ = core::fmt::write(&mut cmd, format_args!("AT+CGDCONT=1,\"IP\",\"{apn}\""));
     at(uart, &cmd, &[b"OK"], 2000, &mut buf).await.map_err(|_| "CGDCONT")?;
 
-    // radio on, automatic operator selection, LTE only, Cat-M + NB-IoT
-    for (cmd, timeout) in [
-        ("AT+CFUN=1", 10_000),
-        ("AT+CNMP=38", 2_000),   // 38 = LTE only
-        ("AT+CMNB=1", 2_000),    // 1 = Cat-M, 2 = NB-IoT, 3 = both
-        ("AT+CBANDCFG=\"CAT-M\",3,8,20", 2_000),
-        ("AT+CPSMS=0", 2_000),   // no power saving Mode
-        ("AT+CEDRXS=0", 2_000),  // no extended long sleep
-        ("AT+CLTS=1", 2_000),    // update the modem clock from the network time (NITZ)
-        ("AT&W", 2_000),         // persist CLTS
-        ("AT+COPS=0", 60_000),   // automatic operator selection
-    ] {
-        let _ = at(uart, cmd, &[b"OK"], timeout, &mut buf).await;
+    if !*radio_configured {
+        let mut bands: heapless::String<48> = heapless::String::new();
+        let _ = core::fmt::write(&mut bands, format_args!("AT+CBANDCFG=\"CAT-M\",{CATM_BANDS}"));
+        for (cmd, timeout) in [
+            ("AT+CFUN=0", 10_000),
+            ("AT+CNMP=38", 2_000),     // 38 = LTE only
+            ("AT+CMNB=1", 2_000),      // 1 = Cat-M, 2 = NB-IoT, 3 = both
+            (bands.as_str(), 2_000),
+            ("AT+CFUN=1", 10_000),     // radio on: search starts with the new settings
+        ] {
+            let _ = at(uart, cmd, &[b"OK"], timeout, &mut buf).await;
+        }
+        wait_sim_ready(uart, &mut buf).await?;
+
+        for (cmd, timeout) in [
+            ("AT+CPSMS=0", 2_000), // no power saving mode
+            ("AT+CLTS=1", 2_000),  // update the modem clock from the network time (NITZ)
+        ] {
+            let _ = at(uart, cmd, &[b"OK"], timeout, &mut buf).await;
+        }
+        set_automatic_operator(uart, &mut buf).await;
+        *radio_configured = true;
+    } else {
+        let _ = at(uart, "AT+CFUN=1", &[b"OK"], 10_000, &mut buf).await;
     }
 
-    // diagnostics: radio state, operator, signal, serving cell
-    for cmd in ["AT+CFUN?", "AT+COPS?", "AT+CSQ", "AT+CPSI?"] {
+    // diagnostics: radio state, operator, serving cell
+    for cmd in ["AT+COPS?", "AT+CPSI?"] {
         let _ = at(uart, cmd, &[b"OK"], 2_000, &mut buf).await;
     }
 
     // Wait for LTE registration: +CEREG: <n>,1 (home) or <n>,5 (roaming)
     let mut registered = false;
+    let mut denied_polls = 0u8;
+    let mut idle_polls = 0u8;
     for _ in 0..150 {
         if let Ok(n) = at(uart, "AT+CEREG?", &[b"OK"], 2000, &mut buf).await {
             let r = &buf[..n];
@@ -183,7 +204,23 @@ async fn dial(uart: &mut Uart<'static, Async>, apn: &str) -> Result<(), &'static
                 break;
             }
             if contains(r, b",3\r") {
-                return Err("registration denied");
+                denied_polls += 1;
+                warn!("cellular: registration denied by this network ({denied_polls}x)");
+                if denied_polls >= 15 {
+                    return Err("registration denied");
+                }
+            } else {
+                denied_polls = 0;
+            }
+            if contains(r, b",0\r") {
+                idle_polls += 1;
+                if idle_polls >= 15 {
+                    warn!("cellular: modem stopped searching, restarting network search");
+                    set_automatic_operator(uart, &mut buf).await;
+                    idle_polls = 0;
+                }
+            } else {
+                idle_polls = 0;
             }
         }
         let _ = at(uart, "AT+CSQ", &[b"OK"], 2000, &mut buf).await;
@@ -191,6 +228,17 @@ async fn dial(uart: &mut Uart<'static, Async>, apn: &str) -> Result<(), &'static
     }
     if !registered {
         return Err("not registered on network");
+    }
+
+    // signal quality: weak reception works, but with very high latency
+    if let Ok(n) = at(uart, "AT+CSQ", &[b"OK"], 2000, &mut buf).await {
+        match parse_csq(&buf[..n]) {
+            Some(csq) if csq < WEAK_SIGNAL_CSQ => warn!(
+                "cellular: weak signal (CSQ {csq}), expect round-trip times of several seconds"
+            ),
+            Some(csq) => info!("cellular: registered, CSQ {csq}"),
+            None => info!("cellular: registered, signal unknown"),
+        }
     }
 
     // get network time
@@ -213,7 +261,35 @@ async fn dial(uart: &mut Uart<'static, Async>, apn: &str) -> Result<(), &'static
         .map_err(|_| "ATD*99# (no CONNECT)")
 }
 
-use log::debug;
+/// Waits until the SIM is ready (after power-on or CFUN=0/1).
+async fn wait_sim_ready(uart: &mut Uart<'static, Async>, buf: &mut [u8]) -> Result<(), &'static str> {
+    for _ in 0..20 {
+        if at(uart, "AT+CPIN?", &[b"READY"], 1_000, buf).await.is_ok() {
+            return Ok(());
+        }
+        Timer::after_millis(500).await;
+    }
+    Err("SIM not ready")
+}
+
+/// Automatic operator selection
+async fn set_automatic_operator(uart: &mut Uart<'static, Async>, buf: &mut [u8]) {
+    for _ in 0..15 {
+        if at(uart, "AT+COPS=0", &[b"OK"], 60_000, buf).await.is_ok() {
+            return;
+        }
+        Timer::after_secs(2).await;
+    }
+    warn!("cellular: AT+COPS=0 not accepted, modem may stay deregistered");
+}
+
+/// `+CSQ: <rssi>,<ber>` -> rssi (0..31), None for 99 (unknown) or parse errors
+fn parse_csq(resp: &[u8]) -> Option<u8> {
+    let text = core::str::from_utf8(resp).ok()?;
+    let rest = &text[text.find("+CSQ: ")? + 6..];
+    let rssi: u8 = rest.split(',').next()?.trim().parse().ok()?;
+    (rssi != 99).then_some(rssi)
+}
 
 /// Send `cmd`, returns bytes in `buf`
 async fn at(
