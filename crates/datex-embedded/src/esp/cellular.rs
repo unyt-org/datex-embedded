@@ -22,7 +22,7 @@ const PPP_TX: usize = 2;
 /// Sockets on the cellular stack: 2 TCP connections + 1 for DNS.
 const CELL_SOCKETS: usize = 3;
 /// Modem UART baud rate
-const BAUD: u32 = 115_200;
+const BAUD: u32 = 57_600;
 
 
 /// Brings up the modem in the background and returns the cellular Stack
@@ -146,16 +146,36 @@ async fn dial(uart: &mut Uart<'static, Async>, apn: &str) -> Result<(), &'static
     let _ = core::fmt::write(&mut cmd, format_args!("AT+CGDCONT=1,\"IP\",\"{apn}\""));
     at(uart, &cmd, &[b"OK"], 2000, &mut buf).await.map_err(|_| "CGDCONT")?;
 
+    // radio on, automatic operator selection, LTE only, Cat-M + NB-IoT
+    for (cmd, timeout) in [
+        ("AT+CFUN=1", 10_000),
+        ("AT+CNMP=38", 2_000),   // 38 = LTE only
+        ("AT+CMNB=1", 2_000),    // 1 = Cat-M, 2 = NB-IoT, 3 = both
+        ("AT+CBANDCFG=\"CAT-M\",3,8,20", 2_000),
+        ("AT+COPS=0", 60_000),   // automatic operator selection
+    ] {
+        let _ = at(uart, cmd, &[b"OK"], timeout, &mut buf).await;
+    }
+
+    // diagnostics: radio state, operator, signal, serving cell
+    for cmd in ["AT+CFUN?", "AT+COPS?", "AT+CSQ", "AT+CPSI?"] {
+        let _ = at(uart, cmd, &[b"OK"], 2_000, &mut buf).await;
+    }
+
     // Wait for LTE registration: +CEREG: <n>,1 (home) or <n>,5 (roaming)
     let mut registered = false;
-    for _ in 0..90 {
+    for _ in 0..150 {
         if let Ok(n) = at(uart, "AT+CEREG?", &[b"OK"], 2000, &mut buf).await {
             let r = &buf[..n];
             if contains(r, b",1\r") || contains(r, b",5\r") {
                 registered = true;
                 break;
             }
+            if contains(r, b",3\r") {
+                return Err("registration denied (SIM/plan without LTE-M/NB-IoT?)");
+            }
         }
+        let _ = at(uart, "AT+CSQ", &[b"OK"], 2000, &mut buf).await;
         Timer::after_secs(2).await;
     }
     if !registered {
@@ -168,6 +188,8 @@ async fn dial(uart: &mut Uart<'static, Async>, apn: &str) -> Result<(), &'static
         .map_err(|_| "ATD*99# (no CONNECT)")
 }
 
+use log::debug;
+
 /// Send `cmd`, returns bytes in `buf`
 async fn at(
     uart: &mut Uart<'static, Async>,
@@ -176,11 +198,33 @@ async fn at(
     timeout_ms: u64,
     buf: &mut [u8],
 ) -> Result<usize, ()> {
+    let result = at_inner(uart, cmd, expect, timeout_ms, buf).await;
+    let n = match result {
+        Ok(n) | Err(n) => n,
+    };
+    let got = &buf[..n];
+    debug!(
+        "AT >> {cmd:?} | << {:?} | raw ({n}): {:02X?} | {}",
+        alloc::string::String::from_utf8_lossy(got),
+        got,
+        if result.is_ok() { "ok" } else { "FAILED" },
+    );
+    result.map_err(|_| ())
+}
+
+/// Err carries the number of bytes received, so failures can be logged too.
+async fn at_inner(
+    uart: &mut Uart<'static, Async>,
+    cmd: &str,
+    expect: &[&[u8]],
+    timeout_ms: u64,
+    buf: &mut [u8],
+) -> Result<usize, usize> {
     // drop stale input
     while let Ok(Ok(_)) = with_timeout(Duration::from_millis(10), uart.read_async(buf)).await {}
 
-    uart.write_async(cmd.as_bytes()).await.map_err(|_| ())?;
-    uart.write_async(b"\r\n").await.map_err(|_| ())?;
+    uart.write_async(cmd.as_bytes()).await.map_err(|_| 0usize)?;
+    uart.write_async(b"\r\n").await.map_err(|_| 0usize)?;
 
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     let mut n = 0;
@@ -188,17 +232,17 @@ async fn at(
         let left = deadline.saturating_duration_since(Instant::now());
         match with_timeout(left, uart.read_async(&mut buf[n..])).await {
             Ok(Ok(k)) => n += k,
-            _ => return Err(()),
+            _ => return Err(n),
         }
         let got = &buf[..n];
         if expect.iter().any(|e| contains(got, e)) {
             return Ok(n);
         }
         if contains(got, b"ERROR") {
-            return Err(());
+            return Err(n);
         }
     }
-    Err(())
+    Err(n)
 }
 
 fn contains(hay: &[u8], needle: &[u8]) -> bool {

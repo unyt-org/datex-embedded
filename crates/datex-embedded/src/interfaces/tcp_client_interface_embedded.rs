@@ -13,6 +13,7 @@ use edge_net::nal::{
 };
 use embassy_futures::select::{Either, select};
 use embassy_net::Stack;
+use embassy_time::{Duration, Instant, Timer};
 
 use crate::hal::rng::RngHal;
 use alloc::{boxed::Box, string::ToString};
@@ -48,6 +49,9 @@ static mut GLOBAL_STATE: Option<TcpClientInterfaceEmbeddedGlobalState> = None;
 const TCP_RX_BUF: usize = 2048;
 const TCP_TX_BUF: usize = 2048;
 
+/// How long a new TCP interface waits for WiFi/cellular to get an IP.
+const STACK_WAIT_TIMEOUT: Duration = Duration::from_secs(120);
+
 pub struct TcpClientInterfaceEmbeddedGlobalState {
     /// WiFi stack, if WiFi is enabled.
     pub wifi_stack: Option<Stack<'static>>,
@@ -63,22 +67,42 @@ impl TcpClientInterfaceEmbeddedGlobalState {
         unsafe { GLOBAL_STATE = Some(global_state) }
     }
 
-    /// Picks the network for a new connection:
-    /// 1. WiFi, if enabled and it has an IP
-    /// 2. cellular, if enabled and it has an IP
-    /// 3. otherwise the first enabled stack
-    /// Returns None if neither WiFi nor cellular is enabled.
-    fn pick_stack(&self) -> Option<Stack<'static>> {
-        let up = |s: &Option<Stack<'static>>| s.filter(|s| s.is_config_up());
+    /// Returns WiFi if it has an IP, else cellular if that has an IP.
+    fn stack_with_ip(&self) -> Option<Stack<'static>> {
+        let up = |s: Option<Stack<'static>>| s.filter(|s| s.is_config_up());
+        up(self.wifi_stack).or_else(|| {
+            let cell = up(self.cell_stack);
+            if cell.is_some() {
+                info!("TCP: using cellular");
+            }
+            cell
+        })
+    }
 
-        if let Some(s) = up(&self.wifi_stack) {
-            return Some(s);
+    /// Waits until WiFi or cellular has an IP.
+    /// Returns None if no network is enabled or timeout
+    async fn wait_for_stack(
+        &self,
+        timeout: Duration,
+    ) -> Option<Stack<'static>> {
+        if self.wifi_stack.is_none() && self.cell_stack.is_none() {
+            return None;
         }
-        if let Some(s) = up(&self.cell_stack) {
-            info!("TCP: using cellular");
-            return Some(s);
+        let start = Instant::now();
+        let mut logged = false;
+        loop {
+            if let Some(stack) = self.stack_with_ip() {
+                return Some(stack);
+            }
+            if start.elapsed() >= timeout {
+                return None;
+            }
+            if !logged {
+                info!("TCP: waiting for WiFi/cellular to get an IP...");
+                logged = true;
+            }
+            Timer::after_millis(500).await;
         }
-        self.wifi_stack.or(self.cell_stack)
     }
 }
 
@@ -98,18 +122,21 @@ impl TCPClientInterfaceSetupDataEmbedded {
         self,
     ) -> Result<ComInterfaceConfiguration, ComInterfaceCreateError> {
         let global_state = unsafe {GLOBAL_STATE.as_ref()}.ok_or_else(|| {
-            ComInterfaceCreateError::invalid_setup_data("websocket-client cannot be created via factory, missing global state")
+            ComInterfaceCreateError::invalid_setup_data("tcp-client cannot be created via factory, missing global state")
         })?;
 
         let (host, port) = split_address_into_host_and_port(&self.address)
             .map_err(ComInterfaceCreateError::invalid_setup_data)?;
 
-        // select WIFI/ cellular stack
-        let stack = global_state.pick_stack().ok_or_else(|| {
-            ComInterfaceCreateError::invalid_setup_data(
-                "tcp-client: no network enabled (neither WiFi nor cellular)",
-            )
-        })?;
+        // wait for WiFi or cellular to have an IP
+        let stack = global_state
+            .wait_for_stack(STACK_WAIT_TIMEOUT)
+            .await
+            .ok_or_else(|| {
+                ComInterfaceCreateError::invalid_setup_data(
+                    "tcp-client: no network with an IP (WiFi/cellular disabled or not connected)",
+                )
+            })?;
 
         let connection_data = ConnectionData {
             host: host.clone(),
@@ -162,9 +189,9 @@ impl TCPClientInterfaceSetupDataEmbedded {
                             .await;
                         let mut socket = match socket {
                             Ok(socket) => socket,
-                            Err(_) => {
+                            Err(e) => {
                                 error!(
-                                    "Failed to connect to TCP server at {}:{}",
+                                    "Failed to connect to TCP server at {}:{}: {e:?}",
                                     connection_data.host, connection_data.port
                                 );
                                 return yield Err(());
