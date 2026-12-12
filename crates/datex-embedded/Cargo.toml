@@ -79,7 +79,8 @@ esp-backtrace = { version = "0.19.0", features = [
 linkme = "0.3.37"
 heapless = "0.9.4"
 
-embassy-net-ppp = { version = "0.2", optional = true, features = ["log"] }
+# uses vendored ppproto with frame reader fix (see vendor/README.md)
+embassy-net-ppp = { path = "../../vendor/embassy-net-ppp", version = "0.2.1", optional = true, features = ["log"] }
 embedded-io-async-06 = { package = "embedded-io-async", version = "0.6", optional = true }
 
 [features]
