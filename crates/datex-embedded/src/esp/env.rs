@@ -8,6 +8,14 @@ use crate::setup::global_initializer::{CellularConfig, WifiCredentials};
 use itertools::Itertools;
 
 const ENDPOINT_LOCAL: &str = "@@local";
+const ENV_INITIALIZED_KEY: &str = "_env_initialized";
+const ENV_KEYS_KEY: &str = "_env_keys";
+const ENV_OVERRIDE: &str = "ENV_OVERRIDE";
+
+/// Vault key under which the value of env entry `key` is stored
+fn entry_key(key: &str) -> String {
+    format!("_env_entry_{}", key)
+}
 
 /// Loads the env from the DATEX vault, if already initialized.
 /// If not already initialized, or if ENV_OVERRIDE is set, use initial_env and store it in the vault.
@@ -21,51 +29,44 @@ pub fn load_env_from_vault(
         .as_ref()
         .map(|vault_location| VaultImpl::new(vault_location));
 
-    if let Some(vault) = vault {
-        let has_override = initial_env.iter().any(|(k, v)| k == "ENV_OVERRIDE" && v == "1");
+    let Some(vault) = vault else {
+        // skip vault
+        return IndexMap::from_iter(initial_env);
+    };
 
-        let is_initialized = vault.get(ENDPOINT_LOCAL, "_env_initialized").is_some();
+    let has_override = initial_env.iter().any(|(k, v)| k == ENV_OVERRIDE && v == "1");
+    let is_initialized = vault.get(ENDPOINT_LOCAL, ENV_INITIALIZED_KEY).is_some();
 
-        // store env in vault (initially)
-        if has_override || !is_initialized {
-            store_env_in_vault(
-                vault,
-                initial_env,
-            )
+    if has_override || !is_initialized {
+        log::info!(
+            "env: storing build env in vault ({})",
+            if has_override { "ENV_OVERRIDE=1" } else { "first boot" }
+        );
+        return store_env_in_vault(vault, initial_env);
+    }
+
+    match read_env_from_vault(&vault) {
+        Some(env) => {
+            log::info!("env: loaded {} entries from vault", env.len());
+            env
         }
-        // get from vault
-        else {
-            let keys = vault.get(ENDPOINT_LOCAL, "_env_keys");
-            if let Some(keys) = keys {
-                let mut env = IndexMap::default();
-                let keys = keys.split(',');
-                for key in keys {
-                    if let Some(val) = vault.get(ENDPOINT_LOCAL, key) {
-                        env.insert(key.to_string(), val);
-                    }
-                    // invalid state, store new
-                    else {
-                        return store_env_in_vault(
-                            vault,
-                            initial_env,
-                        )
-                    }
-                }
-                env
-            }
-            // if keys not found, store again
-            else {
-                store_env_in_vault(
-                    vault,
-                    initial_env,
-                )
-            }
+        // inconsistent vault content: start over with the build env
+        None => {
+            log::warn!("env: vault content incomplete, storing build env again");
+            store_env_in_vault(vault, initial_env)
         }
     }
-    // skip vault
-    else {
-        IndexMap::from_iter(initial_env.into_iter())
+}
+
+/// Reads all env entries listed in `_env_keys`. None if an entry is missing.
+fn read_env_from_vault(vault: &VaultImpl) -> Option<IndexMap<String, String, RandomState>> {
+    let keys = vault.get(ENDPOINT_LOCAL, ENV_KEYS_KEY)?;
+    let mut env = IndexMap::default();
+    for key in keys.split(',').filter(|k| !k.is_empty()) {
+        let value = vault.get(ENDPOINT_LOCAL, &entry_key(key))?;
+        env.insert(key.to_string(), value);
     }
+    Some(env)
 }
 
 /// Adds a new env entry to the vault or updates an existing one.
@@ -78,8 +79,8 @@ pub fn set_env_entry(
     let vault = VaultImpl::new(vault_location);
 
     // update keys
-    let keys = vault.get(ENDPOINT_LOCAL, "_env_keys");
-    let keys = if let Some(keys) = keys {
+    let keys = vault.get(ENDPOINT_LOCAL, ENV_KEYS_KEY);
+    let keys = if let Some(keys) = keys.filter(|k| !k.is_empty()) {
         let existing_keys = keys.split(',').collect::<Vec<_>>();
         if !existing_keys.contains(&key) {
             let mut new_keys = existing_keys.clone();
@@ -91,10 +92,10 @@ pub fn set_env_entry(
     } else {
         key.to_string()
     };
-    vault.store(ENDPOINT_LOCAL, "_env_keys", &keys);
+    vault.store(ENDPOINT_LOCAL, ENV_KEYS_KEY, &keys);
 
     // store actual value
-    vault.store(ENDPOINT_LOCAL, &format!("_env_entry_{}", key), value);
+    vault.store(ENDPOINT_LOCAL, &entry_key(key), value);
 }
 
 /// Deletes an env entry from the vault.
@@ -106,26 +107,34 @@ pub fn delete_env_entry(
     let vault = VaultImpl::new(vault_location);
 
     // update keys
-    let keys = vault.get(ENDPOINT_LOCAL, "_env_keys");
+    let keys = vault.get(ENDPOINT_LOCAL, ENV_KEYS_KEY);
     if let Some(keys) = keys {
-        let keys = keys.split(',').collect::<Vec<_>>();
-        let keys = keys.into_iter().filter(|k| *k != key).collect::<Vec<_>>().join(",");
-        vault.store(ENDPOINT_LOCAL, "_env_keys", &keys);
+        let keys = keys.split(',').filter(|k| !k.is_empty() && *k != key).join(",");
+        vault.store(ENDPOINT_LOCAL, ENV_KEYS_KEY, &keys);
     }
 
-    vault.delete(ENDPOINT_LOCAL, &format!("_env_entry_{}", key));
+    vault.delete(ENDPOINT_LOCAL, &entry_key(key));
 }
 
 pub fn store_env_in_vault(
     vault: VaultImpl,
     initial_env: Vec<(String, String)>
 ) -> IndexMap<String, String, RandomState> {
-    let env = IndexMap::from_iter(initial_env.into_iter());
-    let keys_joined = env.keys().join(",");
-    vault.store(ENDPOINT_LOCAL, "_env_keys", &keys_joined);
-    for (k, v) in env.iter() {
-        vault.store(ENDPOINT_LOCAL, &format!("_env_entry_{}", k), v);
+    // get ENV_OVERRIDE from build-time env
+    let env: IndexMap<String, String, RandomState> = IndexMap::from_iter(
+        initial_env.into_iter().filter(|(k, _)| k != ENV_OVERRIDE),
+    );
+    // remove entries of the previous env that no longer exist
+    if let Some(old_keys) = vault.get(ENDPOINT_LOCAL, ENV_KEYS_KEY) {
+        for old in old_keys.split(',').filter(|k| !k.is_empty() && !env.contains_key(*k)) {
+            vault.delete(ENDPOINT_LOCAL, &entry_key(old));
+        }
     }
+    for (k, v) in env.iter() {
+        vault.store(ENDPOINT_LOCAL, &entry_key(k), v);
+    }
+    vault.store(ENDPOINT_LOCAL, ENV_KEYS_KEY, &env.keys().join(","));
+    vault.store(ENDPOINT_LOCAL, ENV_INITIALIZED_KEY, "1");
     env
 }
 pub fn get_wifi_credentials_from_env(
