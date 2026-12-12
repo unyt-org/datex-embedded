@@ -1,6 +1,10 @@
 use embassy_net::Stack;
+use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal};
 use embassy_time::{Duration, Instant, Timer};
 use log::info;
+
+/// Request a new cellular dialup
+pub static CELLULAR_RESET: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 const STATUS_LOG_INTERVAL: Duration = Duration::from_secs(10);
 

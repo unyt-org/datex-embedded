@@ -1,6 +1,7 @@
 //! SIM7080 over PPP
 //!
 use embassy_executor::Spawner;
+use embassy_futures::select::{select, Either};
 use embassy_net::{ConfigV4, Ipv4Cidr, Stack, StackResources, StaticConfigV4};
 use embassy_time::{with_timeout, Duration, Instant, Timer};
 // embassy-net-ppp 0.2 needs the embedded-io-async 0.6 traits (aliased in Cargo.toml)
@@ -15,6 +16,7 @@ use super::global_initializer::EspCellularInitializer;
 use log::{error, info, warn};
 use static_cell::StaticCell;
 use crate::setup::global_initializer::{CellularInitializer, CellularConfig};
+use crate::setup::network::CELLULAR_RESET;
 
 /// PPP packet buffers
 const PPP_RX: usize = 2;
@@ -89,7 +91,10 @@ async fn ppp_task(
             password: b"",
         };
 
-        let r = runner
+        CELLULAR_RESET.reset();
+
+        // run PPP until the link ends or reset is requested
+        let run = runner
             .run(&mut port, cfg, |ip| {
                 let Some(addr) = ip.address else {
                     warn!("PPP up without IPv4 address");
@@ -105,10 +110,12 @@ async fn ppp_task(
                 }
                 info!("cellular IP: {:?}", v4.address);
                 stack.set_config_v4(ConfigV4::Static(v4));
-            })
-            .await;
+            });
+        match select(run, CELLULAR_RESET.wait()).await {
+            Either::First(r) => error!("PPP link down: {r:?}"),
+            Either::Second(()) => warn!("cellular: reset requested, hanging up and re-dialing"),
+        }
 
-        error!("PPP link down: {r:?}");
         stack.set_config_v4(ConfigV4::None);
         Timer::after_secs(5).await;
     }
@@ -152,6 +159,8 @@ async fn dial(uart: &mut Uart<'static, Async>, apn: &str) -> Result<(), &'static
         ("AT+CNMP=38", 2_000),   // 38 = LTE only
         ("AT+CMNB=3", 2_000),    // 1 = Cat-M, 2 = NB-IoT, 3 = both
         ("AT+CBANDCFG=\"CAT-M\",3,8,20", 2_000),
+        ("AT+CPSMS=0", 2_000),   // no power saving Mode
+        ("AT+CEDRXS=0", 2_000),  // no extended long sleep
         ("AT+COPS=0", 60_000),   // automatic operator selection
     ] {
         let _ = at(uart, cmd, &[b"OK"], timeout, &mut buf).await;
@@ -172,7 +181,7 @@ async fn dial(uart: &mut Uart<'static, Async>, apn: &str) -> Result<(), &'static
                 break;
             }
             if contains(r, b",3\r") {
-                return Err("registration denied (SIM/plan without LTE-M/NB-IoT?)");
+                return Err("registration denied");
             }
         }
         let _ = at(uart, "AT+CSQ", &[b"OK"], 2000, &mut buf).await;
