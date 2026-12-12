@@ -9,12 +9,11 @@ use sntpc::{NtpContext, NtpTimestampGenerator, get_time};
 use sntpc_net_embassy::UdpSocketWrapper;
 use embassy_time::{with_timeout, Duration, Timer};
 
-const NTP_SERVER: &str = "pool.ntp.org";
-/// fallback if DNS fails
+const NTP_SERVERS: [&str; 3] = ["pool.ntp.org", "time.cloudflare.com", "time.google.com"];
 const NTP_FALLBACK_IP: core::net::Ipv4Addr = core::net::Ipv4Addr::new(162, 159, 200, 1);
-
-/// Microseconds in a second
+const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(20);
 const USEC_IN_SEC: u64 = 1_000_000;
+
 
 #[derive(Debug)]
 pub(crate) enum NtpError {
@@ -29,16 +28,12 @@ pub(crate) async fn get_network_time(
     stack: Stack<'_>,
     timestamp_generator: impl NtpTimestampGenerator + Copy,
 ) -> Option<u64> {
-    for attempt in 1..=3 {
-        match with_timeout(
-            Duration::from_secs(5),
-            try_get_network_time(stack, timestamp_generator),
-        )
-            .await
-        {
+    for (attempt, server) in NTP_SERVERS.iter().enumerate() {
+        let attempt = attempt + 1;
+        match with_timeout(ATTEMPT_TIMEOUT, try_get_network_time(stack, timestamp_generator, server)).await {
             Ok(Ok(time)) => return Some(time),
-            Ok(Err(e)) => warn!("NTP attempt {attempt} failed: {e:?}"),
-            Err(_) => warn!("NTP attempt {attempt} timed out"),
+            Ok(Err(e)) => warn!("NTP attempt {attempt} ({server}) failed: {e:?}"),
+            Err(_) => warn!("NTP attempt {attempt} ({server}) timed out"),
         }
         Timer::after_secs(1).await;
     }
@@ -48,6 +43,7 @@ pub(crate) async fn get_network_time(
 async fn try_get_network_time(
     stack: Stack<'_>,
     timestamp_generator: impl NtpTimestampGenerator + Copy,
+    server: &str,
 ) -> Result<u64, NtpError> {
     // NTP packets are 48 bytes: small buffers are enough (saves ~7.5 KB vs 2x4096)
     let mut rx_meta = [PacketMetadata::EMPTY; 4];
@@ -55,15 +51,15 @@ async fn try_get_network_time(
     let mut tx_meta = [PacketMetadata::EMPTY; 4];
     let mut tx_buffer = [0; 256];
 
-    let addr: IpAddr = match stack.dns_query(NTP_SERVER, DnsQueryType::A).await {
+    info!("NTP: resolving {server}");
+    let addr: IpAddr = match stack.dns_query(server, DnsQueryType::A).await {
         Ok(addrs) => (*addrs.first().ok_or(NtpError::NoAddress)?).into(),
         Err(_) => {
-            warn!("NTP: DNS lookup for {NTP_SERVER} failed, using {NTP_FALLBACK_IP}");
+            warn!("NTP: DNS lookup for {server} failed, using {NTP_FALLBACK_IP}");
             IpAddr::V4(NTP_FALLBACK_IP)
         }
     };
     info!("NTP: querying {addr}");
-
     let mut socket = UdpSocket::new(
         stack,
         &mut rx_meta,
