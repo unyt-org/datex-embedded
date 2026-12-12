@@ -50,7 +50,7 @@ use edge_net::{
 };
 use embassy_futures::select::{Either, select};
 use embassy_net::{Stack, tcp::TcpSocket};
-use futures::channel::oneshot::Sender;
+use datex_core::channel::oneshot::Sender;
 use log::{error, info, warn};
 
 use super::websocket_client_protocol::{

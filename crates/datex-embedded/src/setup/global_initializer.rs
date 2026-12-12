@@ -3,9 +3,18 @@ use core::fmt::Debug;
 use datex_core::{network::com_hub::ComHub, runtime::Runtime};
 use embassy_executor::Spawner;
 use embassy_net::Stack;
+use log::{info, warn};
 use sntpc::NtpTimestampGenerator;
 
-use crate::setup::{network::init_network, network_time::get_network_time};
+use embassy_time::Timer;
+
+use crate::setup::{
+    network::wait_for_ip,
+    network_time::{cellular_network_time_now, get_network_time},
+};
+
+/// Upper bound for the pause between NTP retry rounds during startup.
+const NTP_RETRY_MAX_SECS: u64 = 30;
 
 pub struct CommonContext {
     pub spawner: Spawner,
@@ -25,6 +34,14 @@ pub struct WifiCredentials {
     pub auth_method: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct CellularConfig {
+    pub uart: u8,
+    pub rx_pin: u8,
+    pub tx_pin: u8,
+    pub apn: String,
+}
+
 pub trait WifiInitializer {
     #[cfg(feature = "wifi")]
     /// Initializes a new wifi connection with the provided credentials
@@ -35,13 +52,26 @@ pub trait WifiInitializer {
     ) -> Stack<'static>;
 }
 
+pub trait CellularInitializer {
+    #[cfg(feature = "cellular")]
+    /// Initializes a new cellular connection with the provided pins
+    async fn init_cellular_stack(
+        self,
+        spawner: &Spawner,
+        pins: CellularConfig,
+    ) -> Stack<'static>;
+}
+
+
 /// The SetupInitializer trait defines the interface for initializing the com interface
 /// factories and the setting the current global time.
 pub trait SetupInitializer {
-    /// Register all available com interface factories
+    /// Register all available com interface factories,
+    /// passing the wifi and cellular stacks if available
     fn register_com_interface_factories(
         &self,
-        stack: &Option<Stack<'static>>,
+        wifi_stack: Option<Stack<'static>>,
+        cell_stack: Option<Stack<'static>>,
         com_hub: Rc<ComHub>,
     );
 
@@ -66,26 +96,21 @@ impl GlobalInitializer {
     pub async fn init_datex_runtime(
         runtime: Runtime,
         wifi_credentials: Option<WifiCredentials>,
+        cellular_config: Option<CellularConfig>,
         wifi_initializer: impl WifiInitializer,
+        cellular_initializer: impl CellularInitializer,
         setup_initializer: impl SetupInitializer,
         spawner: Spawner,
     ) -> CommonContext {
-        let (current_time_us, maybe_wifi_stack) = match wifi_credentials {
+        // 1. start all enabled connections (WIFI/Cellular) (in the background)
+        let maybe_wifi_stack = match wifi_credentials {
             Some(wifi_credentials) => {
                 #[cfg(feature = "wifi")]
                 {
-                    let wifi_stack = wifi_initializer
-                        .init_wifi_stack(&spawner, wifi_credentials)
-                        .await;
-                    let timestamp_generator =
-                        setup_initializer.get_timestamp_generator();
-                    (
-                        Self::init_network_stack(
-                            timestamp_generator,
-                            wifi_stack,
-                        )
-                        .await,
-                        Some(wifi_stack),
+                    Some(
+                        wifi_initializer
+                            .init_wifi_stack(&spawner, wifi_credentials)
+                            .await,
                     )
                 }
                 #[cfg(not(feature = "wifi"))]
@@ -95,15 +120,44 @@ impl GlobalInitializer {
                     )
                 }
             }
-            None => (0, None),
+            None => None,
         };
+
+        let maybe_cellular_stack = match cellular_config {
+            Some(sim7080_config) => {
+                #[cfg(feature = "cellular")]
+                {
+                    Some(
+                        cellular_initializer
+                            .init_cellular_stack(&spawner, sim7080_config)
+                            .await,
+                    )
+                }
+                #[cfg(not(feature = "cellular"))]
+                {
+                    panic!(
+                        "Cannot initialize DATEX runtime with Cellular, 'cellular' feature is disabled"
+                    )
+                }
+            }
+            None => None,
+        };
+
+        // 2. if any link is configured, the runtime only starts once a link
+        //    is online with an IP AND the network time was fetched over it.
+        let current_time_us = Self::wait_until_online_with_time(
+            setup_initializer.get_timestamp_generator(),
+            &[maybe_wifi_stack, maybe_cellular_stack],
+        )
+        .await;
 
         // set current time
         setup_initializer.set_current_time(current_time_us).await;
 
         // register com interface factories
         setup_initializer.register_com_interface_factories(
-            &maybe_wifi_stack,
+            maybe_wifi_stack.clone(),
+            maybe_cellular_stack,
             runtime.com_hub(),
         );
 
@@ -113,16 +167,35 @@ impl GlobalInitializer {
         }
     }
 
-    /// Initializes the base components needed fo the runtime
-    /// - network stack (must already be set up, just waiting for initialization)
-    /// - network time
-    async fn init_network_stack(
+    /// If no link is configured, returns 0 immediately (offline runtime).
+    /// Otherwise blocks until one of the stacks (WiFi preferred) has an IP and
+    /// the network time could be fetched over it.
+    async fn wait_until_online_with_time(
         timestamp_generator: impl NtpTimestampGenerator + Copy,
-        stack: Stack<'_>,
+        stacks: &[Option<Stack<'static>>],
     ) -> u64 {
-        init_network(&stack).await;
+        let mut round: u64 = 0;
+        loop {
+            let Some(stack) = wait_for_ip(stacks).await else {
+                info!("no network link configured, starting runtime offline");
+                return 0;
+            };
 
-        // get current time via NTP
-        get_network_time(stack, timestamp_generator).await.unwrap()
+            let wifi_up = stacks.first().copied().flatten().is_some_and(|wifi| wifi.config_v4().is_some());
+            if !wifi_up && let Some(time_us) = cellular_network_time_now() {
+                info!("using cellular network time from the modem, network is ready");
+                return time_us;
+            }
+
+            if let Some(time_us) = get_network_time(stack, timestamp_generator).await {
+                info!("network time synced, network is ready");
+                return time_us;
+            }
+
+            round += 1;
+            let pause = (5 * round).min(NTP_RETRY_MAX_SECS);
+            warn!("could not get network time (round {round}), retrying in {pause}s");
+            Timer::after_secs(pause).await;
+        }
     }
 }

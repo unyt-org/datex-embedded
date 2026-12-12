@@ -10,7 +10,41 @@ use embassy_executor::Spawner;
 use embassy_net::Stack;
 use esp_hal::{peripherals, rtc_cntl::Rtc};
 use sntpc::NtpTimestampGenerator;
+use crate::setup::global_initializer::{CellularConfig, CellularInitializer};
+use esp_hal::{gpio::AnyPin, rng::Rng};
 
+pub struct EspSetupInitializer {
+    pub rtc: Rtc<'static>,
+}
+
+pub struct EspCellularInitializer;
+impl CellularInitializer for EspCellularInitializer {
+    #[cfg(feature = "cellular")]
+    async fn init_cellular_stack(
+        self,
+        spawner: &Spawner,
+        config: CellularConfig,
+    ) -> Stack<'static> {
+        use crate::esp::cellular::start_cellular;
+
+        // SAFETY: numbers come from the build config and must not be used by other drivers!
+        let tx = unsafe { AnyPin::steal(config.tx_pin) };
+        let rx = unsafe { AnyPin::steal(config.rx_pin) };
+        let apn: &'static str = config.apn.leak();
+
+        let rng = Rng::new();
+        let seed = (rng.random() as u64) << 32 | rng.random() as u64;
+
+        // FIXME: handle other uarts
+        match config.uart {
+            // 0 => start_cellular(spawner, unsafe { esp_hal::peripherals::UART0::steal() }, tx, rx, apn, seed),
+            1 => start_cellular(spawner, unsafe { esp_hal::peripherals::UART1::steal() }, tx, rx, apn, seed),
+            // #[cfg(any(feature = "target_esp32", feature = "target_esp32s3"))]
+            // 2 => start_cellular(spawner, unsafe { esp_hal::peripherals::UART2::steal() }, tx, rx, apn, seed),
+            n => panic!("cellular: UART{n} does not exist on this chip"),
+        }
+    }
+}
 pub struct EspWifiInitializer {
     pub wifi: peripherals::WIFI<'static>,
 }
@@ -26,15 +60,13 @@ impl WifiInitializer for EspWifiInitializer {
     }
 }
 
-pub struct EspSetupInitializer {
-    pub rtc: Rtc<'static>,
-}
-
 impl SetupInitializer for EspSetupInitializer {
     fn register_com_interface_factories(
         &self,
         #[allow(unused_variables)]
-        stack: &Option<Stack<'static>>,
+        wifi_stack: Option<Stack<'static>>,
+        #[allow(unused_variables)]
+        cell_stack: Option<Stack<'static>>,
         #[allow(unused_variables)]
         com_hub: Rc<ComHub>,
     ) {
@@ -44,12 +76,12 @@ impl SetupInitializer for EspSetupInitializer {
                 WebSocketClientInterfaceEmbeddedGlobalState,
                 WebSocketClientInterfaceSetupDataEmbedded,
             };
-            if let Some(stack) = stack {
+            if let Some(wifi_stack) = wifi_stack {
                 use esp_hal::rng::Rng;
 
                 WebSocketClientInterfaceEmbeddedGlobalState::set_global_state(
                     WebSocketClientInterfaceEmbeddedGlobalState {
-                        stack: stack.clone(),
+                        stack: wifi_stack.clone(),
                         rng: Rc::new(Rng::new()),
                     },
                 );
@@ -62,17 +94,17 @@ impl SetupInitializer for EspSetupInitializer {
                 TCPClientInterfaceSetupDataEmbedded,
                 TcpClientInterfaceEmbeddedGlobalState,
             };
-            if let Some(stack) = stack {
-                use esp_hal::rng::Rng;
 
-                TcpClientInterfaceEmbeddedGlobalState::set_global_state(
-                    TcpClientInterfaceEmbeddedGlobalState {
-                        stack: *stack,
-                        rng: Rc::new(Rng::new()),
-                    },
-                );
-                com_hub.register_async_interface_factory::<TCPClientInterfaceSetupDataEmbedded>();
-            }
+            use esp_hal::rng::Rng;
+
+            TcpClientInterfaceEmbeddedGlobalState::set_global_state(
+                TcpClientInterfaceEmbeddedGlobalState {
+                    wifi_stack,
+                    cell_stack,
+                    rng: Rc::new(Rng::new()),
+                },
+            );
+            com_hub.register_async_interface_factory::<TCPClientInterfaceSetupDataEmbedded>();
         }
     }
 
