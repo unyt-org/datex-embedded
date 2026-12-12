@@ -13,10 +13,8 @@ cfg-if = "1.0.4"
 syn = { version = "2", features = ["full"] }
 quote = "1"
 proc-macro2 = "1"
+dotenvy = "0.15.6"
 
-datex-core = { version = "0.0.16", default-features = false, features = [
-	"target_native",
-] }
 datex-macro-utils = { version = "0.0.4", default-features = false }
 
 [features]

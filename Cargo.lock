@@ -646,6 +646,7 @@ dependencies = [
  "esp-rtos",
  "futures",
  "heapless 0.9.4",
+ "itertools",
  "jiff 0.2.46",
  "linkme",
  "log",
@@ -661,8 +662,8 @@ name = "datex-embedded-macros"
 version = "0.0.3"
 dependencies = [
  "cfg-if",
- "datex-core",
  "datex-macro-utils",
+ "dotenvy",
  "proc-macro2",
  "quote",
  "syn 2.0.119",

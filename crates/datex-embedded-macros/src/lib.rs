@@ -1,10 +1,10 @@
 #![feature(cfg_select)]
 
-use datex_core::runtime::RuntimeConfig;
 use datex_macro_utils::entrypoint::{
     DatexMainInput, ParsedAttributes, datex_main_impl_with_config, get_config,
 };
 use proc_macro::TokenStream;
+use std::path::PathBuf;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 use syn::{FnArg, ItemFn, Pat, Signature, parse_macro_input, parse_quote};
@@ -32,65 +32,39 @@ pub fn main(attr: TokenStream, item: TokenStream) -> TokenStream {
     let parsed_attributes = parse_macro_input!(attr as ParsedAttributes);
     let original_function = parse_macro_input!(item as ItemFn);
     let config = get_config(&parsed_attributes);
+    let vault_location = config.as_ref().and_then(|c| c.vault_location.clone());
+    let vault_location_tokens = match &vault_location {
+        Some(s) => quote! { Some(String::from(#s)) },
+        None => quote! { None::<String> },
+    };
 
-    let wifi_credentials = config
-        .as_ref()
-        .and_then(get_wifi_credentials_from_config);
+    // get env (only) from .env file if present
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap(); // the one env var you do need
+    let path = PathBuf::from(manifest_dir).join(".env");
 
-    let cellular_config = config
-        .as_ref()
-        .and_then(get_cellular_config_from_config);
+    let env: Vec<(String, String)> = dotenvy::from_path_iter(&path)
+        .unwrap_or_else(|e| panic!("failed to open {}: {e}", path.display()))
+        .collect::<Result<_, _>>()
+        .unwrap_or_else(|e| panic!("failed to parse .env: {e}"));
+    let keys = env.iter().map(|(k, _)| k);
+    let vals = env.iter().map(|(_, v)| v);
 
-    let wifi_credentials_quoted = wifi_credentials.map(|(ssid, password, auth_method)| {
-        match auth_method {
-            Some(auth_method) => {
-                quote! {
-                    datex_embedded::setup::global_initializer::WifiCredentials { ssid: #ssid.to_string(), password: #password.to_string(), auth_method: Some(#auth_method.to_string()) }
-                }
-            },
-            None => {
-                quote! {
-                    datex_embedded::setup::global_initializer::WifiCredentials { ssid: #ssid.to_string(), password: #password.to_string(), auth_method: None }
-                }
-            }
+    let env_tokens = quote! {
+        {
+            let v: Vec<(String, String)> = vec![
+                #( (String::from(#keys), String::from(#vals)) ),*
+            ];
+            v
         }
-    });
-
-    let cellular_config_quoted = cellular_config.map(|cellular_config_data| {
-        let CellularConfigData { uart, tx_pin, rx_pin, apn } = cellular_config_data;
-        quote! {
-            datex_embedded::setup::global_initializer::CellularConfig {
-                uart: #uart,
-                tx_pin: #tx_pin,
-                rx_pin: #rx_pin,
-                apn: #apn.to_string(),
-            }
-        }
-    });
+    };
 
     let context_init_code = get_context_init_code(&original_function.sig);
-
-    let wifi_credentials_quoted_option = match wifi_credentials_quoted {
-        Some(wifi_credentials_quoted) => {
-            quote! {Some(#wifi_credentials_quoted)}
-        }
-        None => quote! {None},
-    };
-
-    let cellular_config_quoted_option = match cellular_config_quoted {
-        Some(cellular_config_quoted) => {
-            quote! {Some(#cellular_config_quoted)}
-        }
-        None => quote! {None},
-    };
 
     let runtime_setup_quoted = quote! {
         // runtime setup
         let esp32_context = datex_embedded::esp::init::init_runtime(
             spawner,
             peripherals,
-            #wifi_credentials_quoted_option,
-            #cellular_config_quoted_option,
             runtime
         ).await;
     };
@@ -105,6 +79,8 @@ pub fn main(attr: TokenStream, item: TokenStream) -> TokenStream {
                 extern crate alloc;
                 use alloc::string::ToString;
                 use alloc::vec;
+                use alloc::vec::Vec;
+                use alloc::string::String;
                 use esp_hal::ram;
 
                 esp_println::logger::init_logger(log::LevelFilter::Info);
@@ -129,7 +105,12 @@ pub fn main(attr: TokenStream, item: TokenStream) -> TokenStream {
                 spawner: datex_embedded::Spawner
             }],
             enforce_main_name: true,
-            custom_runtime_info: Some(quote! { datex_embedded::setup::custom_runtime_info() }),
+            custom_runtime_info: Some(quote! {
+                datex_embedded::setup::custom_runtime_info(
+                    #vault_location_tokens,
+                    #env_tokens,
+                )
+            }),
         },
         config,
     );
@@ -155,56 +136,6 @@ pub fn main(attr: TokenStream, item: TokenStream) -> TokenStream {
         #datex_main
     )
     .into()
-}
-
-fn get_wifi_credentials_from_config(
-    config: &RuntimeConfig,
-) -> Option<(String, String, Option<String>)> {
-    config.env.as_ref().and_then(|env| {
-        let ssid = env.get("WIFI_SSID");
-        let password = env.get("WIFI_PASSWORD");
-        let auth_method = env.get("WIFI_AUTH_METHOD").cloned();
-        if let Some(ssid) = ssid
-            && let Some(password) = password
-        {
-            return Some((ssid.clone(), password.clone(), auth_method));
-        }
-        None
-    })
-}
-
-struct CellularConfigData {
-    uart: u8,
-    tx_pin: u8,
-    rx_pin: u8,
-    apn: String,
-}
-
-fn get_cellular_config_from_config(
-    config: &RuntimeConfig,
-) -> Option<CellularConfigData> {
-    config.env.as_ref().and_then(|env| {
-        let uart = env.get("CELLULAR_SIM7080_UART");
-        let tx_pin = env.get("CELLULAR_SIM7080_TX_PIN");
-        let rx_pin = env.get("CELLULAR_SIM7080_RX_PIN");
-        let apn = env.get("CELLULAR_APN").cloned();
-        let uart_pin = uart.map(|s| s.parse::<u8>().expect("CELLULAR_SIM7080_UART must be a valid u8"));
-        let tx_pin = tx_pin.map(|s| s.parse::<u8>().expect("CELLULAR_SIM7080_TX_PIN must be a valid u8"));
-        let rx_pin = rx_pin.map(|s| s.parse::<u8>().expect("CELLULAR_SIM7080_RX_PIN must be a valid u8"));
-        // if one of the env variables is missing, we consider the cellular config as not provided
-        if let (Some(uart_pin), Some(tx_pin), Some(rx_pin), Some(apn)) = (uart_pin, tx_pin, rx_pin, &apn) {
-            return Some(CellularConfigData {
-                uart: uart_pin,
-                tx_pin,
-                rx_pin,
-                apn: apn.clone(),
-            });
-        }
-        else if uart_pin.is_some() || tx_pin.is_some() || rx_pin.is_some() || apn.is_some() {
-            panic!("If one of the cellular config env variables is provided, all of them must be provided: CELLULAR_SIM7080_UART, CELLULAR_SIM7080_TX_PIN, CELLULAR_SIM7080_RX_PIN, CELLULAR_APN");
-        }
-        None
-    })
 }
 
 fn get_context_init_code(sig: &Signature) -> TokenStream2 {

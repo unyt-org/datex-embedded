@@ -1,9 +1,13 @@
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use datex_core::indexmap::IndexMap;
+use datex_core::random::RandomState;
 use crate::{
     esp::{
         context::{Esp32Context},
         global_initializer::{EspSetupInitializer, EspWifiInitializer, EspCellularInitializer},
     },
-    setup::global_initializer::{GlobalInitializer, WifiCredentials},
+    setup::global_initializer::{GlobalInitializer},
 };
 use datex_core::runtime::{RuntimeStats, HeapStats, Runtime};
 pub use datex_impls_esp32::vault::init_flash;
@@ -12,6 +16,7 @@ use esp_hal::{
     peripherals::Peripherals,
     rtc_cntl::Rtc,
 };
+use super::env::{get_wifi_credentials_from_env, get_cellular_config_from_env};
 use crate::setup::global_initializer::CellularConfig;
 
 /// Connects to wifi with the provided credentials and
@@ -19,11 +24,12 @@ use crate::setup::global_initializer::CellularConfig;
 pub async fn init_runtime(
     spawner: Spawner,
     peripherals: Peripherals,
-    wifi_credentials: Option<WifiCredentials>,
-    cellular_config: Option<CellularConfig>,
     runtime: Runtime,
 ) -> Esp32Context {
     runtime.set_stats_provider(get_stats);
+
+    let wifi_credentials = get_wifi_credentials_from_env(runtime.env());
+    let cellular_config = get_cellular_config_from_env(runtime.env());
 
     let common_context = GlobalInitializer::init_datex_runtime(
         runtime,
@@ -50,6 +56,7 @@ pub async fn init_runtime(
         common: common_context,
     }
 }
+
 
 pub fn get_stats() -> RuntimeStats {
     let heap_stats = esp_alloc::HEAP.stats();
