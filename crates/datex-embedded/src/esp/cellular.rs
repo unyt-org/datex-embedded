@@ -2,6 +2,7 @@
 //!
 use embassy_executor::Spawner;
 use embassy_futures::select::{select, Either};
+use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, pipe::Pipe};
 use embassy_net::{ConfigV4, Ipv4Cidr, Stack, StackResources, StaticConfigV4};
 use embassy_time::{with_timeout, Duration, Instant, Timer};
 // embassy-net-ppp 0.2 needs the embedded-io-async 0.6 traits (aliased in Cargo.toml)
@@ -9,7 +10,7 @@ use embedded_io_async_06::{BufRead, ErrorType, Read, Write};
 use esp_hal::{
     gpio::interconnect::{PeripheralInput, PeripheralOutput},
     peripherals::UART1,
-    uart::{Config as UartConfig, Uart},
+    uart::{Config as UartConfig, CtsConfig, HwFlowControl, RtsConfig, Uart, UartRx, UartTx},
     Async,
 };
 use log::{debug, error, info, warn};
@@ -17,16 +18,34 @@ use static_cell::StaticCell;
 use crate::setup::network::CELLULAR_RESET;
 
 /// PPP packet buffers
-const PPP_RX: usize = 2;
+const PPP_RX: usize = 4;
 const PPP_TX: usize = 2;
 /// Sockets on the cellular stack: 2 TCP connections + 1 for DNS.
 const CELL_SOCKETS: usize = 3;
-/// Modem UART baud rate
-const BAUD: u32 = 115_200;
+/// Factory default baud rate of the SIM7080
+pub const DEFAULT_BAUD: u32 = 115_200;
+/// Default link rate with RTS/CTS flow control
+pub const DEFAULT_FLOW_CONTROL_BAUD: u32 = 921_600;
+const KNOWN_BAUDS: [u32; 4] = [115_200, 921_600, 460_800, 230_400];
+/// RX FIFO level at which modem stops sending
+const RTS_FIFO_THRESHOLD: u8 = 96;
 /// LTE-M bands used in Germany
 const CATM_BANDS: &str = "3,8,20";
 const WEAK_SIGNAL_CSQ: u8 = 10;
+/// Software receive buffer between the UART and PPP
+const RX_PIPE_SIZE: usize = 8 * 1024;
 
+static RX_PIPE: Pipe<CriticalSectionRawMutex, RX_PIPE_SIZE> = Pipe::new();
+
+
+/// Settings for the ESP32 <-> modem serial link
+#[derive(Debug, Clone, Copy)]
+pub struct LinkConfig {
+    /// Baud rate to switch the modem to
+    pub baud: u32,
+    /// RTS/CTS hardware flow control (requires RTS and CTS to be wired)
+    pub flow_control: bool,
+}
 
 /// Brings up the modem in the background and returns the cellular Stack
 pub fn start_cellular(
@@ -34,17 +53,24 @@ pub fn start_cellular(
     uart: UART1<'static>,
     tx: impl PeripheralOutput<'static>,
     rx: impl PeripheralInput<'static>,
+    flow_pins: Option<(impl PeripheralOutput<'static>, impl PeripheralInput<'static>)>,
+    baud: u32,
     apn: &'static str,
     seed: u64,
 ) -> Stack<'static> {
     static PPP_STATE: StaticCell<embassy_net_ppp::State<PPP_RX, PPP_TX>> = StaticCell::new();
     static RESOURCES: StaticCell<StackResources<CELL_SOCKETS>> = StaticCell::new();
 
-    let uart = Uart::new(uart, UartConfig::default().with_baudrate(BAUD))
+    let mut uart = Uart::new(uart, UartConfig::default().with_baudrate(DEFAULT_BAUD))
         .expect("uart config")
         .with_tx(tx)
-        .with_rx(rx)
-        .into_async();
+        .with_rx(rx);
+    let flow_control = flow_pins.is_some();
+    if let Some((rts, cts)) = flow_pins {
+        uart = uart.with_rts(rts).with_cts(cts);
+    }
+    let uart = uart.into_async();
+    let link = LinkConfig { baud, flow_control };
 
     let (device, ppp_runner) =
         embassy_net_ppp::new(PPP_STATE.init(embassy_net_ppp::State::new()));
@@ -57,9 +83,127 @@ pub fn start_cellular(
     );
 
     spawner.spawn(net_task(net_runner).unwrap());
-    spawner.spawn(ppp_task(stack, ppp_runner, uart, apn).unwrap());
+    spawner.spawn(ppp_task(*spawner, stack, ppp_runner, uart, link, apn).unwrap());
 
     stack
+}
+
+/// Finds the modem's current baud rate, enables RTS/CTS on both sides and
+/// switches to `link.baud`
+async fn setup_link(uart: &mut Uart<'static, Async>, link: &LinkConfig) -> Result<(), &'static str> {
+    let cfg = |baud: u32, flow: bool| {
+        let c = UartConfig::default().with_baudrate(baud);
+        if flow {
+            c.with_hw_flow_ctrl(HwFlowControl {
+                cts: CtsConfig::Enabled,
+                rts: RtsConfig::Enabled(RTS_FIFO_THRESHOLD),
+            })
+        } else {
+            c
+        }
+    };
+    let mut buf = [0u8; 64];
+
+    let mut candidates: heapless::Vec<u32, 5> = heapless::Vec::new();
+    let _ = candidates.push(link.baud);
+    for baud in KNOWN_BAUDS {
+        if !candidates.contains(&baud) {
+            let _ = candidates.push(baud);
+        }
+    }
+    let mut current = None;
+    'probe: for round in 0..20 {
+        for &baud in &candidates {
+            uart.apply_config(&cfg(baud, false)).map_err(|_| "uart config")?;
+            if probe_at(uart, "AT", 500, &mut buf).await {
+                current = Some(baud);
+                break 'probe;
+            }
+            if round % 2 == 1 {
+                Timer::after_millis(1100).await;
+                let _ = uart.write_async(b"+++").await;
+                Timer::after_millis(1100).await;
+                if probe_at(uart, "ATH", 1000, &mut buf).await {
+                    current = Some(baud);
+                    break 'probe;
+                }
+            }
+        }
+        Timer::after_millis(500).await;
+    }
+    let current = current.ok_or("no AT response at any baud rate (PWRKEY / TX-RX / power?)")?;
+    info!("cellular: modem answers at {current} baud");
+
+    let ifc = if link.flow_control { "AT+IFC=2,2" } else { "AT+IFC=0,0" };
+    if !probe_at(uart, ifc, 1000, &mut buf).await {
+        return Err("AT+IFC rejected");
+    }
+
+    if current != link.baud {
+        let mut cmd: heapless::String<24> = heapless::String::new();
+        let _ = core::fmt::write(&mut cmd, format_args!("AT+IPR={}", link.baud));
+        if !probe_at(uart, &cmd, 1000, &mut buf).await {
+            return Err("AT+IPR rejected");
+        }
+        Timer::after_millis(100).await;
+    }
+
+    uart.apply_config(&cfg(link.baud, link.flow_control)).map_err(|_| "uart config")?;
+    if !probe_at(uart, "AT", 1000, &mut buf).await {
+        return Err("no AT response after switching baud rate / flow control");
+    }
+    let _ = probe_at(uart, "AT&W", 1000, &mut buf).await;
+
+    info!(
+        "cellular: link at {} baud, hardware flow control {}",
+        link.baud,
+        if link.flow_control { "on" } else { "off" }
+    );
+    Ok(())
+}
+
+async fn probe_at(uart: &mut Uart<'static, Async>, cmd: &str, timeout_ms: u64, buf: &mut [u8]) -> bool {
+    while let Ok(Ok(_)) = with_timeout(Duration::from_millis(10), uart.read_async(buf)).await {}
+    if uart.write_async(cmd.as_bytes()).await.is_err() || uart.write_async(b"\r\n").await.is_err() {
+        return false;
+    }
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let mut n = 0;
+    while n < buf.len() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match with_timeout(left, uart.read_async(&mut buf[n..])).await {
+            Ok(Ok(k)) => n += k,
+            Ok(Err(_)) => continue,
+            Err(_) => break,
+        }
+        if contains(&buf[..n], b"OK") {
+            debug!("AT(probe) >> {cmd:?} | ok");
+            return true;
+        }
+        if contains(&buf[..n], b"ERROR") {
+            break;
+        }
+    }
+    debug!("AT(probe) >> {cmd:?} | FAILED ({n} bytes)");
+    false
+}
+
+/// Drains the UART RX FIFO into RX_PIPE
+#[embassy_executor::task]
+async fn uart_rx_task(mut rx: UartRx<'static, Async>) -> ! {
+    let mut buf = [0u8; 128];
+    loop {
+        match rx.read_async(&mut buf).await {
+            Ok(n) => {
+                match RX_PIPE.try_write(&buf[..n]) {
+                    Ok(w) if w < n => warn!("cellular: rx pipe full, dropped {} bytes", n - w),
+                    Ok(_) => {}
+                    Err(_) => warn!("cellular: rx pipe full, dropped {n} bytes"),
+                }
+            }
+            Err(e) => warn!("cellular: uart rx error: {e:?}"),
+        }
+    }
 }
 
 #[embassy_executor::task]
@@ -71,16 +215,26 @@ async fn net_task(
 
 #[embassy_executor::task]
 async fn ppp_task(
+    spawner: Spawner,
     stack: Stack<'static>,
     mut runner: embassy_net_ppp::Runner<'static>,
-    uart: Uart<'static, Async>,
+    mut uart: Uart<'static, Async>,
+    link: LinkConfig,
     apn: &'static str,
 ) -> ! {
-    let mut port = BufUart::new(uart);
+    while let Err(e) = setup_link(&mut uart, &link).await {
+        warn!("cellular: serial link setup failed: {e}, retry in 10 s");
+        Timer::after_secs(10).await;
+    }
+
+    let (uart_rx, uart_tx) = uart.split();
+    spawner.spawn(uart_rx_task(uart_rx).unwrap());
+
+    let mut port = BufUart::new(uart_tx);
     let mut radio_configured = false;
 
     loop {
-        if let Err(e) = dial(port.inner(), apn, &mut radio_configured).await {
+        if let Err(e) = dial(port.tx(), apn, &mut radio_configured).await {
             warn!("cellular dial failed: {e}, retry in 10 s");
             Timer::after_secs(10).await;
             continue;
@@ -125,7 +279,7 @@ async fn ppp_task(
 
 /// Runs the AT sequence and leaves the modem in PPP data mode.
 async fn dial(
-    uart: &mut Uart<'static, Async>,
+    uart: &mut UartTx<'static, Async>,
     apn: &str,
     radio_configured: &mut bool,
 ) -> Result<(), &'static str> {
@@ -262,7 +416,7 @@ async fn dial(
 }
 
 /// Waits until the SIM is ready (after power-on or CFUN=0/1).
-async fn wait_sim_ready(uart: &mut Uart<'static, Async>, buf: &mut [u8]) -> Result<(), &'static str> {
+async fn wait_sim_ready(uart: &mut UartTx<'static, Async>, buf: &mut [u8]) -> Result<(), &'static str> {
     for _ in 0..20 {
         if at(uart, "AT+CPIN?", &[b"READY"], 1_000, buf).await.is_ok() {
             return Ok(());
@@ -273,7 +427,7 @@ async fn wait_sim_ready(uart: &mut Uart<'static, Async>, buf: &mut [u8]) -> Resu
 }
 
 /// Automatic operator selection
-async fn set_automatic_operator(uart: &mut Uart<'static, Async>, buf: &mut [u8]) {
+async fn set_automatic_operator(uart: &mut UartTx<'static, Async>, buf: &mut [u8]) {
     for _ in 0..15 {
         if at(uart, "AT+COPS=0", &[b"OK"], 60_000, buf).await.is_ok() {
             return;
@@ -293,7 +447,7 @@ fn parse_csq(resp: &[u8]) -> Option<u8> {
 
 /// Send `cmd`, returns bytes in `buf`
 async fn at(
-    uart: &mut Uart<'static, Async>,
+    uart: &mut UartTx<'static, Async>,
     cmd: &str,
     expect: &[&[u8]],
     timeout_ms: u64,
@@ -315,14 +469,14 @@ async fn at(
 
 /// Err carries the number of bytes received, so failures can be logged too.
 async fn at_inner(
-    uart: &mut Uart<'static, Async>,
+    uart: &mut UartTx<'static, Async>,
     cmd: &str,
     expect: &[&[u8]],
     timeout_ms: u64,
     buf: &mut [u8],
 ) -> Result<usize, usize> {
     // drop stale input
-    while let Ok(Ok(_)) = with_timeout(Duration::from_millis(10), uart.read_async(buf)).await {}
+    RX_PIPE.clear();
 
     uart.write_async(cmd.as_bytes()).await.map_err(|_| 0usize)?;
     uart.write_async(b"\r\n").await.map_err(|_| 0usize)?;
@@ -331,8 +485,8 @@ async fn at_inner(
     let mut n = 0;
     while n < buf.len() {
         let left = deadline.saturating_duration_since(Instant::now());
-        match with_timeout(left, uart.read_async(&mut buf[n..])).await {
-            Ok(Ok(k)) => n += k,
+        match with_timeout(left, RX_PIPE.read(&mut buf[n..])).await {
+            Ok(k) => n += k,
             _ => return Err(n),
         }
         let got = &buf[..n];
@@ -351,23 +505,24 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 }
 
 pub struct BufUart<'d> {
-    uart: Uart<'d, Async>,
+    tx: UartTx<'d, Async>,
     buf: [u8; 256],
     pos: usize,
     len: usize,
 }
 
 impl<'d> BufUart<'d> {
-    pub fn new(uart: Uart<'d, Async>) -> Self {
-        Self { uart, buf: [0; 256], pos: 0, len: 0 }
+    pub fn new(tx: UartTx<'d, Async>) -> Self {
+        Self { tx, buf: [0; 256], pos: 0, len: 0 }
     }
-    pub fn inner(&mut self) -> &mut Uart<'d, Async> {
-        &mut self.uart
+    pub fn tx(&mut self) -> &mut UartTx<'d, Async> {
+        &mut self.tx
     }
     /// Forget buffered bytes (after switching between AT and PPP mode).
     pub fn reset(&mut self) {
         self.pos = 0;
         self.len = 0;
+        RX_PIPE.clear();
     }
 }
 
@@ -375,7 +530,6 @@ impl<'d> BufUart<'d> {
 /// version esp-hal implements: only esp-hal's inherent async methods are used.
 #[derive(Debug)]
 pub enum UartError {
-    Rx(esp_hal::uart::RxError),
     Tx(esp_hal::uart::TxError),
 }
 
@@ -402,11 +556,7 @@ impl Read for BufUart<'_> {
 impl BufRead for BufUart<'_> {
     async fn fill_buf(&mut self) -> Result<&[u8], Self::Error> {
         if self.pos == self.len {
-            self.len = self
-                .uart
-                .read_async(&mut self.buf)
-                .await
-                .map_err(UartError::Rx)?;
+            self.len = RX_PIPE.read(&mut self.buf).await;
             self.pos = 0;
         }
         Ok(&self.buf[self.pos..self.len])
@@ -418,9 +568,9 @@ impl BufRead for BufUart<'_> {
 
 impl Write for BufUart<'_> {
     async fn write(&mut self, b: &[u8]) -> Result<usize, Self::Error> {
-        self.uart.write_async(b).await.map_err(UartError::Tx)
+        self.tx.write_async(b).await.map_err(UartError::Tx)
     }
     async fn flush(&mut self) -> Result<(), Self::Error> {
-        self.uart.flush_async().await.map_err(UartError::Tx)
+        self.tx.flush_async().await.map_err(UartError::Tx)
     }
 }

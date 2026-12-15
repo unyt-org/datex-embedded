@@ -166,12 +166,27 @@ pub fn get_cellular_config_from_env(
     let uart = uart.map(|s| s.parse::<u8>().expect("CELLULAR_SIM7080_UART must be a valid u8"));
     let tx_pin = tx_pin.map(|s| s.parse::<u8>().expect("CELLULAR_SIM7080_TX_PIN must be a valid u8"));
     let rx_pin = rx_pin.map(|s| s.parse::<u8>().expect("CELLULAR_SIM7080_RX_PIN must be a valid u8"));
+    let rts_pin = env
+        .get("CELLULAR_SIM7080_RTS_PIN")
+        .map(|s| s.parse::<u8>().expect("CELLULAR_SIM7080_RTS_PIN must be a valid u8"));
+    let cts_pin = env
+        .get("CELLULAR_SIM7080_CTS_PIN")
+        .map(|s| s.parse::<u8>().expect("CELLULAR_SIM7080_CTS_PIN must be a valid u8"));
+    if rts_pin.is_some() != cts_pin.is_some() {
+        panic!("CELLULAR_SIM7080_RTS_PIN and CELLULAR_SIM7080_CTS_PIN must be set together");
+    }
+    let baud = env
+        .get("CELLULAR_SIM7080_BAUD")
+        .map(|s| s.parse::<u32>().expect("CELLULAR_SIM7080_BAUD must be a valid u32"));
     // if one of the env variables is missing, we consider the cellular config as not provided
     if let (Some(uart), Some(tx_pin), Some(rx_pin), Some(apn)) = (uart, tx_pin, rx_pin, &apn) {
         return Some(CellularConfig {
             uart,
             rx_pin,
             tx_pin,
+            rts_pin,
+            cts_pin,
+            baud,
             apn: apn.clone(),
         });
     }

@@ -30,6 +30,16 @@ impl CellularInitializer for EspCellularInitializer {
         // SAFETY: numbers come from the build config and must not be used by other drivers!
         let tx = unsafe { AnyPin::steal(config.tx_pin) };
         let rx = unsafe { AnyPin::steal(config.rx_pin) };
+        let flow_pins = match (config.rts_pin, config.cts_pin) {
+            (Some(rts), Some(cts)) => Some(unsafe { (AnyPin::steal(rts), AnyPin::steal(cts)) }),
+            _ => None,
+        };
+        
+        let baud = config.baud.unwrap_or(if flow_pins.is_some() {
+            crate::esp::cellular::DEFAULT_FLOW_CONTROL_BAUD
+        } else {
+            crate::esp::cellular::DEFAULT_BAUD
+        });
         let apn: &'static str = config.apn.leak();
 
         let rng = Rng::new();
@@ -38,7 +48,16 @@ impl CellularInitializer for EspCellularInitializer {
         // FIXME: handle other uarts
         match config.uart {
             // 0 => start_cellular(spawner, unsafe { esp_hal::peripherals::UART0::steal() }, tx, rx, apn, seed),
-            1 => start_cellular(spawner, unsafe { esp_hal::peripherals::UART1::steal() }, tx, rx, apn, seed),
+            1 => start_cellular(
+                spawner,
+                unsafe { esp_hal::peripherals::UART1::steal() },
+                tx,
+                rx,
+                flow_pins,
+                baud,
+                apn,
+                seed,
+            ),
             // #[cfg(any(feature = "target_esp32", feature = "target_esp32s3"))]
             // 2 => start_cellular(spawner, unsafe { esp_hal::peripherals::UART2::steal() }, tx, rx, apn, seed),
             n => panic!("cellular: UART{n} does not exist on this chip"),

@@ -39,6 +39,11 @@ pub struct CellularConfig {
     pub uart: u8,
     pub rx_pin: u8,
     pub tx_pin: u8,
+    /// RTS/CTS pins for hardware flow control
+    pub rts_pin: Option<u8>,
+    pub cts_pin: Option<u8>,
+    /// Baud rate for the modem link, None = 921600 with flow control, 115200 without flow control
+    pub baud: Option<u32>,
     pub apn: String,
 }
 
