@@ -1,4 +1,4 @@
-use crate::setup::global_initializer::WifiCredentials;
+use crate::setup::global_initializer::{WifiCredentials, WifiInitializer};
 use embassy_executor::Spawner;
 use embassy_net::{Runner, Stack, StackResources};
 use embassy_time::{Duration, Timer};
@@ -8,6 +8,8 @@ use esp_radio::wifi::{
     sta::StationConfig,
 };
 use log::{error, info};
+use super::global_initializer::EspWifiInitializer;
+
 
 // When you are okay with using a nightly compiler it's better to use https://docs.rs/static_cell/2.1.0/static_cell/macro.make_static.html
 macro_rules! mk_static {
