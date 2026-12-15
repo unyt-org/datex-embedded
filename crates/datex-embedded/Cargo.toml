@@ -95,6 +95,7 @@ websocket-client = []
 # adds wss:// support to websocket-client
 websocket-client-tls = ["websocket-client", "dep:embedded-tls", "dep:rand_core"]
 tcp-client = []
+serial-device = []
 
 wifi = ["dep:esp-radio", "esp-radio/wifi", "esp-rtos?/esp-radio", "embassy-net/medium-ethernet"]
 ble = ["wifi", "esp-radio/ble", "esp-radio/coex"]
