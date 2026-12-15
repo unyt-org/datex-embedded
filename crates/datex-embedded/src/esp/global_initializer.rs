@@ -12,7 +12,6 @@ use esp_hal::{peripherals, rtc_cntl::Rtc};
 use sntpc::NtpTimestampGenerator;
 use crate::setup::global_initializer::{CellularConfig, CellularInitializer};
 use esp_hal::{gpio::AnyPin, rng::Rng};
-use crate::interfaces::serial_device_interface::SerialDeviceInterfaceSetupDataEmbedded;
 
 pub struct EspSetupInitializer {
     pub rtc: Rtc<'static>,
@@ -110,6 +109,7 @@ impl SetupInitializer for EspSetupInitializer {
 
         #[cfg(feature = "serial-device")]
         {
+            use crate::interfaces::serial_device_interface::SerialDeviceInterfaceSetupDataEmbedded;
             com_hub.register_async_interface_factory::<SerialDeviceInterfaceSetupDataEmbedded>();
         }
     }
