@@ -3,6 +3,8 @@
 #![feature(gen_blocks)]
 #![allow(static_mut_refs)]
 #![feature(thread_local)]
+#![feature(arbitrary_self_types)]
+
 extern crate alloc;
 
 pub mod hal;
