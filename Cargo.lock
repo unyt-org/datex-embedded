@@ -582,6 +582,8 @@ dependencies = [
  "embassy-futures",
  "embassy-time",
  "erased-serde",
+ "esp-hal",
+ "esp-metadata-generated 0.4.0",
  "fnv64-rs",
  "futures",
  "futures-core",

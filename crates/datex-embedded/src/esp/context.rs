@@ -1,3 +1,4 @@
+use alloc::rc::Rc;
 use core::fmt::{Debug, Formatter};
 use esp_hal::peripherals::Peripherals;
 use crate::setup::global_initializer::CommonContext;
@@ -13,7 +14,7 @@ pub struct Esp32Context {
     /// - SW_INTERRUPT
     /// FIXME: improve the handling for this
     pub peripherals: Peripherals,
-    pub common: CommonContext,
+    pub common: Rc<CommonContext>,
 }
 
 impl Debug for Esp32Context {

@@ -1,3 +1,5 @@
+use alloc::boxed::Box;
+use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use datex_core::indexmap::IndexMap;
@@ -32,7 +34,7 @@ pub async fn init_runtime(
     let cellular_config = get_cellular_config_from_env(runtime.env());
 
     let common_context = GlobalInitializer::init_datex_runtime(
-        runtime,
+        runtime.clone(),
         wifi_credentials,
         cellular_config,
         EspWifiInitializer {
@@ -49,8 +51,10 @@ pub async fn init_runtime(
         spawner,
     )
     .await;
+    let common_context = Rc::new(common_context);
 
-
+    runtime.set_target_context(Box::new(common_context.clone()));
+    
     Esp32Context {
         peripherals,
         common: common_context,
