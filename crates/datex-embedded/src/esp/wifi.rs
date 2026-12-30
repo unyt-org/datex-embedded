@@ -9,7 +9,7 @@ use esp_radio::wifi::{
 };
 use log::{error, info};
 use super::global_initializer::EspWifiInitializer;
-
+use alloc::string::String;
 
 // When you are okay with using a nightly compiler it's better to use https://docs.rs/static_cell/2.1.0/static_cell/macro.make_static.html
 macro_rules! mk_static {
@@ -52,6 +52,7 @@ pub async fn init_wifi_stack(
     spawner: &Spawner,
     wifi_peripheral: peripherals::WIFI<'static>,
     credentials: WifiCredentials,
+    endpoint_hostname: String,
 ) -> Stack<'static> {
     let station_config = Config::Station(
         StationConfig::default()
@@ -84,7 +85,9 @@ pub async fn init_wifi_stack(
 
     let wifi_interface = interfaces.station;
 
-    let config = embassy_net::Config::dhcpv4(Default::default());
+    let mut dhcp = embassy_net::DhcpConfig::default();
+    dhcp.hostname = Some(endpoint_hostname.as_str().try_into().unwrap());
+    let config = embassy_net::Config::dhcpv4(dhcp);
 
     let rng = Rng::new();
     let seed = (rng.random() as u64) << 32 | rng.random() as u64;
@@ -93,7 +96,7 @@ pub async fn init_wifi_stack(
     let (stack, runner) = embassy_net::new(
         wifi_interface,
         config,
-        mk_static!(StackResources<4>, StackResources::<4>::new()),
+        mk_static!(StackResources<16>, StackResources::<16>::new()),
         seed,
     );
 

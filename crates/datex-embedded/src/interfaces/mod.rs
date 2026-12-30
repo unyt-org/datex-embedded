@@ -1,3 +1,5 @@
+#[cfg(feature = "http-server")]
+pub mod http_server_interface_embedded;
 #[cfg(feature = "tcp-client")]
 pub mod tcp_client_interface_embedded;
 #[cfg(feature = "websocket-client")]

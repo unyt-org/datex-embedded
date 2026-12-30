@@ -1,4 +1,4 @@
-use alloc::{rc::Rc, string::String};
+use alloc::{rc::Rc, string::{String, ToString}};
 use core::fmt::Debug;
 use datex_core::{network::com_hub::ComHub, runtime::Runtime};
 use embassy_executor::Spawner;
@@ -54,6 +54,7 @@ pub trait WifiInitializer {
         self,
         spawner: &Spawner,
         credentials: WifiCredentials,
+        endpoint_hostname: String,
     ) -> Stack<'static>;
 }
 
@@ -114,7 +115,11 @@ impl GlobalInitializer {
                 {
                     Some(
                         wifi_initializer
-                            .init_wifi_stack(&spawner, wifi_credentials)
+                            .init_wifi_stack(
+                                &spawner,
+                                wifi_credentials,
+                                runtime.config().name.clone().unwrap_or_else(||runtime.endpoint().to_string())
+                            )
                             .await,
                     )
                 }

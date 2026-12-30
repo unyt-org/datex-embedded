@@ -12,6 +12,7 @@ use esp_hal::{peripherals, rtc_cntl::Rtc};
 use sntpc::NtpTimestampGenerator;
 use crate::setup::global_initializer::{CellularConfig, CellularInitializer};
 use esp_hal::{gpio::AnyPin, rng::Rng};
+use alloc::string::String;
 
 pub struct EspSetupInitializer {
     pub rtc: Rtc<'static>,
@@ -74,8 +75,9 @@ impl WifiInitializer for EspWifiInitializer {
         self,
         spawner: &Spawner,
         credentials: WifiCredentials,
+        endpoint_hostname: String,
     ) -> Stack<'static> {
-        crate::esp::wifi::init_wifi_stack(spawner, self.wifi, credentials).await
+        crate::esp::wifi::init_wifi_stack(spawner, self.wifi, credentials, endpoint_hostname).await
     }
 }
 
@@ -124,6 +126,20 @@ impl SetupInitializer for EspSetupInitializer {
                 },
             );
             com_hub.register_async_interface_factory::<TCPClientInterfaceSetupDataEmbedded>();
+        }
+
+        #[cfg(feature = "http-server")]
+        {
+            use crate::interfaces::http_server_interface_embedded::{
+                HTTPServerInterfaceSetupDataEmbedded,
+                HttpServerInterfaceEmbeddedGlobalState,
+            };
+            if let Some(stack) = wifi_stack {
+                HttpServerInterfaceEmbeddedGlobalState::set_global_state(
+                    HttpServerInterfaceEmbeddedGlobalState { stack },
+                );
+                com_hub.register_async_interface_factory::<HTTPServerInterfaceSetupDataEmbedded>();
+            }
         }
 
         #[cfg(feature = "serial-device")]

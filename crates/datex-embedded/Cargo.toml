@@ -21,6 +21,7 @@ embassy-net = { version = "0.9.1", default-features = false, features = [
     "udp",
     "dns",
     "proto-ipv4",
+    "dhcpv4-hostname"
     # note: ipv6 does currently lead to compiler error
 ] }
 embedded-io = "0.7.1"
@@ -95,6 +96,7 @@ websocket-client = []
 # adds wss:// support to websocket-client
 websocket-client-tls = ["websocket-client", "dep:embedded-tls", "dep:rand_core"]
 tcp-client = []
+http-server = []
 serial-device = []
 
 wifi = ["dep:esp-radio", "esp-radio/wifi", "esp-rtos?/esp-radio", "embassy-net/medium-ethernet"]
