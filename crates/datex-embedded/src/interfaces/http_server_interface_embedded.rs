@@ -132,10 +132,12 @@ impl HttpServer {
 
         loop {
             match socket.accept(self.listen_endpoint).await {
-                Ok(()) => match self.handle_connection(&mut socket).await {
-                    Ok(()) | Err(Error::ConnectionClosed) => {}
-                    Err(e) => warn!("HTTP connection error: {e:?}"),
-                },
+                Ok(()) => {
+                    match Box::pin(self.handle_connection(&mut socket)).await {
+                        Ok(()) | Err(Error::ConnectionClosed) => {}
+                        Err(e) => warn!("HTTP connection error: {e:?}"),
+                    }
+                }
                 Err(e) => {
                     warn!("HTTP accept error: {e:?}");
                     Timer::after_millis(100).await;
@@ -263,7 +265,7 @@ async fn read_request<'b, 's, 'd>(
         .map(ToString::to_string);
 
     let mut body = Some(Vec::new());
-    let mut buffer = [0u8; 512];
+    let mut buffer = vec![0u8; 512];
     while let Some(data) = &mut body {
         let size = connection.read(&mut buffer).await?;
         if size == 0 {
@@ -458,7 +460,9 @@ impl HTTPServerInterfaceSetupDataEmbedded {
                 info!("HTTP server listening on {address}");
 
                 let mut connections = pin!(join_array::<_, MAX_CONNECTIONS>(
-                    core::array::from_fn(|_| server.serve_connections())
+                    core::array::from_fn(|_| {
+                        Box::pin(server.serve_connections())
+                    })
                 ));
                 while let Either::Second(Some(socket)) =
                     select(connections.as_mut(), new_sockets.next()).await

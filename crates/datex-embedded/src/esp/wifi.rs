@@ -86,7 +86,14 @@ pub async fn init_wifi_stack(
     let wifi_interface = interfaces.station;
 
     let mut dhcp = embassy_net::DhcpConfig::default();
-    dhcp.hostname = Some(endpoint_hostname.as_str().try_into().unwrap());
+    dhcp.hostname = Some(
+        endpoint_hostname
+            .trim_start_matches('@')
+            .trim_start_matches('+')
+            .chars()
+            .take(32)
+            .collect(),
+    );
     let config = embassy_net::Config::dhcpv4(dhcp);
 
     let rng = Rng::new();
