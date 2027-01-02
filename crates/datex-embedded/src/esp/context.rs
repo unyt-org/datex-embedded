@@ -1,3 +1,4 @@
+use alloc::rc::Rc;
 use core::fmt::{Debug, Formatter};
 use esp_hal::peripherals::Peripherals;
 use crate::setup::global_initializer::CommonContext;
@@ -8,12 +9,11 @@ pub struct Esp32Context {
     /// The accessible peripherals after the DATEX runtime was initialized.
     /// Note: The following peripherals are already used by the DATEX runtime and should not be used by the user:
     /// - WIFI
-    /// - LPWR
+    /// - RTC_TIMER
     /// - TIMG0
-    /// - SW_INTERRUPT
     /// FIXME: improve the handling for this
     pub peripherals: Peripherals,
-    pub common: CommonContext,
+    pub common: Rc<CommonContext>,
 }
 
 impl Debug for Esp32Context {
