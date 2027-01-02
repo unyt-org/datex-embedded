@@ -58,38 +58,40 @@ impl SerialDeviceInterfaceSetupDataEmbedded {
 
          let tx = Rc::new(Mutex::<NoopRawMutex, _>::new(tx));
 
-         Ok(ComInterfaceConfiguration::new_single_socket(
-            ComInterfaceProperties {
-                ..Self::get_default_properties()
-            },
-            SocketConfiguration::new_in_out(
-                SocketProperties::new(InterfaceDirection::InOut, 1),
-                async gen move {
-                    let mut buf = [0u8; 128];
-                    loop {
-                        let n = rx.read(&mut buf).await.unwrap();
-                        if n == 0 {
-                            break;
-                        }
-                        yield Ok(buf[..n].to_vec());
-                    }
-                },
-                SendCallback::new_async(move |block: Vec<u8>| {
-                    let tx = tx.clone();
-                    async move {
-                        let mut tx = tx.lock().await;
-                        let send = async {
-                            tx.write_all(&block).await?;
-                            Write::flush(&mut *tx).await
-                        };
-                        match with_timeout(Duration::from_secs(1), send).await {
-                            Ok(Ok(())) => Ok(SendSuccess::Sent),
-                            _ => Err(SendFailure::new(block)),
-                        }
-                    }
-                }),
-            ),
-        ))
+         Ok(ComInterfaceConfiguration::new_multi_socket(
+             Self::get_default_properties(),
+             async gen move {
+                 let mut buf = [0u8; 128];
+                 let n = rx.read(&mut buf).await.unwrap();
+                 let first = buf[..n].to_vec();
+
+                 yield Ok(SocketConfiguration::new_in_out(
+                     SocketProperties::new(InterfaceDirection::InOut, 1),
+                     async gen move {
+                         yield Ok(first);
+                         loop {
+                             let n = rx.read(&mut buf).await.unwrap();
+                             if n == 0 { break; }
+                             yield Ok(buf[..n].to_vec());
+                         }
+                     },
+                     SendCallback::new_async(move |block: Vec<u8>| {
+                         let tx = tx.clone();
+                         async move {
+                             let mut tx = tx.lock().await;
+                             let send = async {
+                                 tx.write_all(&block).await?;
+                                 Write::flush(&mut *tx).await
+                             };
+                             match with_timeout(Duration::from_secs(1), send).await {
+                                 Ok(Ok(())) => Ok(SendSuccess::Sent),
+                                 _ => Err(SendFailure::new(block)),
+                             }
+                         }
+                     }),
+                 ));
+             },
+         ))
     }
 }
 
