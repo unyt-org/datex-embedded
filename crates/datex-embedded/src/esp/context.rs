@@ -9,9 +9,8 @@ pub struct Esp32Context {
     /// The accessible peripherals after the DATEX runtime was initialized.
     /// Note: The following peripherals are already used by the DATEX runtime and should not be used by the user:
     /// - WIFI
-    /// - LPWR
+    /// - RTC_TIMER
     /// - TIMG0
-    /// - SW_INTERRUPT
     /// FIXME: improve the handling for this
     pub peripherals: Peripherals,
     pub common: Rc<CommonContext>,
