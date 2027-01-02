@@ -13,6 +13,7 @@ datex-core = { version = "0.0.16", default-features = false, features = [
 datex-embedded-macros = { path = "../datex-embedded-macros", version = "0.0.3" }
 datex-impls-esp32 = { version = "0.0.2" }
 
+esp-println = { version = "0.17.0", default-features = false, features = ["critical-section", "log-04"] }
 log = "0.4.27"
 embassy-net = { version = "0.9.1", default-features = false, features = [
     "dhcpv4",
@@ -66,7 +67,6 @@ serde = { version = "1.0.228", default-features = false, features = [
     "derive",
     "alloc",
 ] }
-esp-println = { version = "0.17.0", optional = true }
 futures = { version = "0.3.31", default-features = false, features = [
     "alloc",
     "async-await",
@@ -103,9 +103,12 @@ wifi = ["dep:esp-radio", "esp-radio/wifi", "esp-rtos?/esp-radio", "embassy-net/m
 ble = ["wifi", "esp-radio/ble", "esp-radio/coex"]
 cellular = ["dep:embassy-net-ppp", "dep:embedded-io-async-06", "embassy-net/medium-ip"]
 
+silent-logs = ["esp-println/no-op", "log/max_level_off"]
+warn-logs   = ["esp-println/auto", "esp-println/colors", "log/max_level_warn"]
+full-logs   = ["esp-println/auto", "esp-println/colors"]
+
 esp_shared = [
     "dep:esp-backtrace",
-    "dep:esp-println",
     "dep:esp-hal",
     "dep:esp-rtos",
     "dep:esp-bootloader-esp-idf",

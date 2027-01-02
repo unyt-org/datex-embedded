@@ -5,7 +5,7 @@ use embassy_executor::Spawner;
 use embassy_net::Stack;
 use log::{info, warn};
 use sntpc::NtpTimestampGenerator;
-
+use esp_hal::peripherals::USB_DEVICE;
 use embassy_time::Timer;
 
 use crate::setup::{
@@ -78,6 +78,7 @@ pub trait SetupInitializer {
         &self,
         wifi_stack: Option<Stack<'static>>,
         cell_stack: Option<Stack<'static>>,
+        usb_device: USB_DEVICE<'static>,
         com_hub: Rc<ComHub>,
     );
 
@@ -164,10 +165,14 @@ impl GlobalInitializer {
         // set current time
         setup_initializer.set_current_time(current_time_us).await;
 
+        // TODO: don't steal, propagate from peripherals
+        let usb_device = unsafe { USB_DEVICE::steal() };
+
         // register com interface factories
         setup_initializer.register_com_interface_factories(
             maybe_wifi_stack.clone(),
             maybe_cellular_stack,
+            usb_device,
             runtime.com_hub(),
         );
 

@@ -38,6 +38,17 @@ compile_error!(
 ))]
 compile_error!("Only one target feature may be enabled at a time");
 
+
+#[cfg(any(
+    all(feature = "silent-logs", feature = "warn-logs"),
+    all(feature = "silent-logs", feature = "full-logs"),
+    all(feature = "warn-logs", feature = "full-logs"),
+))]
+compile_error!("Select exactly one feature: silent-logs, warn-logs, full-logs");
+
+#[cfg(not(any(feature = "silent-logs", feature = "warn-logs", feature = "full-logs")))]
+compile_error!("Select exactly one feature: silent-logs, warn-logs, full-logs");
+
 /// ESP-specific interfaces
 #[cfg(feature = "esp_shared")]
 pub mod esp;

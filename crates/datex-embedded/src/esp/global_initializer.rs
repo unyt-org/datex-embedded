@@ -13,6 +13,8 @@ use sntpc::NtpTimestampGenerator;
 use crate::setup::global_initializer::{CellularConfig, CellularInitializer};
 use esp_hal::{gpio::AnyPin, rng::Rng};
 use alloc::string::String;
+use crate::interfaces::serial_device_interface::SerialDeviceInterfaceEmbeddedGlobalState;
+use esp_hal::peripherals::USB_DEVICE;
 
 pub struct EspSetupInitializer {
     pub rtc: Rtc<'static>,
@@ -89,6 +91,8 @@ impl SetupInitializer for EspSetupInitializer {
         #[allow(unused_variables)]
         cell_stack: Option<Stack<'static>>,
         #[allow(unused_variables)]
+        usb_device: USB_DEVICE<'static>,
+        #[allow(unused_variables)]
         com_hub: Rc<ComHub>,
     ) {
         #[cfg(feature = "websocket-client")]
@@ -144,7 +148,14 @@ impl SetupInitializer for EspSetupInitializer {
 
         #[cfg(feature = "serial-device")]
         {
-            use crate::interfaces::serial_device_interface::SerialDeviceInterfaceSetupDataEmbedded;
+            use crate::interfaces::serial_device_interface::{SerialDeviceInterfaceSetupDataEmbedded, SerialDeviceInterfaceEmbeddedGlobalState};
+
+            SerialDeviceInterfaceEmbeddedGlobalState::set_global_state(
+                SerialDeviceInterfaceEmbeddedGlobalState {
+                    usb_device,
+                }
+            );
+
             com_hub.register_async_interface_factory::<SerialDeviceInterfaceSetupDataEmbedded>();
         }
     }
